@@ -71,3 +71,30 @@ const restoredExample = dashboards.portableDashboard(example);
 assert.equal(restoredExample.widgets.length, 3);
 assert.equal(restoredExample.widgets[2].chart.chartType, 'map');
 assert.ok(restoredExample.widgets.every(item => item.source.sql.includes('echarts_test_sales')));
+
+// Ranking survives save/reopen; duplicates are independent widgets placed near the original.
+{
+  const ranked = dashboards.createWidget({ chartType: 'bar', xColumn: 'city', yColumns: ['sales'], ranking: { sort: 'desc', limit: 10, others: false } },
+    { source: { kind: 'savedQuery', connection: 'local', sql: 'select city, sales from t' } });
+  assert.deepEqual(JSON.parse(JSON.stringify(ranked.chart.ranking)), { sort: 'desc', limit: 10, others: false });
+  const reopened = dashboards.normalizeDashboard(JSON.parse(JSON.stringify({ schemaVersion: 1, widgets: [ranked] })));
+  assert.deepEqual(JSON.parse(JSON.stringify(reopened.widgets[0].chart.ranking)), { sort: 'desc', limit: 10, others: false });
+  const unranked = dashboards.normalizeDashboard({ schemaVersion: 1, widgets: [{ ...ranked, chart: { ...ranked.chart, ranking: undefined } }] });
+  assert.equal('ranking' in unranked.widgets[0].chart, false, 'Existing files without ranking are unchanged');
+
+  ranked.title = 'Sales by city';
+  ranked.titleMode = 'custom';
+  ranked.layout = { x: 0, y: 4, width: 6, height: 8 };
+  const copy = dashboards.duplicateWidget(ranked);
+  assert.notEqual(copy.id, ranked.id);
+  assert.equal(copy.title, 'Sales by city (copy)');
+  assert.equal(copy.source.sql, ranked.source.sql);
+  assert.deepEqual(JSON.parse(JSON.stringify(copy.chart.ranking)), JSON.parse(JSON.stringify(ranked.chart.ranking)));
+  copy.chart.yColumns.push('other');
+  assert.deepEqual(Array.from(ranked.chart.yColumns), ['sales'], 'The copy does not share chart settings with the original');
+  const placed = dashboards.normalizeDashboard({ schemaVersion: 1, widgets: [ranked, copy] }).widgets;
+  assert.deepEqual([placed[1].layout.y, placed[1].layout.x], [4, 6], 'The copy lands beside the original');
+  const auto = dashboards.duplicateWidget({ ...ranked, titleMode: 'auto', title: 'sales by city' });
+  assert.equal(auto.title, 'sales by city', 'Generated titles stay generated');
+}
+console.log('Dashboard ranking and duplicate tests OK');

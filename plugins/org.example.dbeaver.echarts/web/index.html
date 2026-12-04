@@ -54,7 +54,7 @@
           <label><input id="visualMap" type="checkbox"> Visual scale</label>
         </div>
       </details>
-      <details id="groupingPicker" class="toolbar-popover chart-control"><summary>Grouping</summary><div id="groupingFields" class="popover-panel grouping-fields"></div></details>
+      <details id="groupingPicker" class="toolbar-popover chart-control"><summary>Group &amp; sort</summary><div id="groupingFields" class="popover-panel grouping-fields"></div></details>
       <div id="dashboardActions" class="dashboard-actions" hidden>
         <div class="dashboard-heading">
           <input id="dashboardTitle" type="text" maxlength="200" aria-label="Dashboard title" title="Edit dashboard title" placeholder="Dashboard title">
@@ -87,8 +87,10 @@
             <option value="canvas">Canvas</option>
             <option value="svg">SVG</option>
           </select></label>
+          <label class="display-check"><input id="showSummary" type="checkbox" checked> Show key figures</label>
         </div>
       </details>
+      <button id="addToDashboard" type="button" title="Add this chart, its query and data to the dashboard">Add to dashboard</button>
       <button id="openReportDesigner" type="button">Report Designer</button>
       </div>
       <span id="status" role="status"></span>
@@ -97,8 +99,12 @@
     <section class="workspace">
       <div id="resultMapFields" hidden></div>
       <section id="chartView" class="chart-wrap">
-        <div id="chart" aria-label="BeaverCanvas result-set visualization"></div>
-        <div id="empty" class="message" hidden></div>
+        <div id="resultNotices" class="result-notices" role="status" hidden></div>
+        <div id="resultSummary" class="result-summary" aria-label="Key figures" hidden></div>
+        <div class="chart-canvas">
+          <div id="chart" aria-label="BeaverCanvas result-set visualization"></div>
+          <div id="empty" class="message" hidden></div>
+        </div>
       </section>
       <section id="dashboardView" class="dashboard-workspace" hidden>
         <div id="dashboardFilters" class="dashboard-filters" hidden></div>
@@ -156,7 +162,7 @@
 
   <script src="js/echarts.min.js"></script>
   <script src="js/world-map.js"></script>
-  <script src="js/geo-data.js"></script><script src="js/analytics.js"></script><script src="js/map-fields.js"></script><script src="js/group-fields.js"></script>
+  <script src="js/geo-data.js"></script><script src="js/analytics.js"></script><script src="js/map-fields.js"></script><script src="js/group-fields.js"></script><script src="js/result-summary.js"></script>
   <script src="js/dashboard-layout.js"></script><script src="js/document-history.js"></script>
   <script src="js/dashboard.js"></script>
   <script src="js/widget-editor.js"></script>

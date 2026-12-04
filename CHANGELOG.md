@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+- Show key figures above the result chart (total, average, min, max, rows and
+  the latest date compared with the previous one) with a **Partial** badge when
+  the figures do not cover every row. **Display → Show key figures** hides them.
+- Detect results that DBeaver has not fetched completely and offer
+  **Fetch all rows** (DBeaver's own confirmation applies) instead of charting
+  the first segment silently.
+- Suggest an aggregate when the category repeats: a date with three sites now
+  draws one line per site instead of a zigzag. The notice explains the change
+  and **Show raw rows** reverts it; saved charts are never regrouped.
+- Add **Group & sort**: order categories by value or name and keep the Top
+  5/10/20/50 with the rest folded into **Others**. Available in result charts,
+  dashboard widgets and report charts, persisted in dashboard and report files.
+- Draw line and area series in axis order when SQL returns unordered rows.
+- Format numbers (grouped digits, compact axes such as 12.5 k) and SQL dates
+  in axes, legends and tooltips; data values stay raw for filters and drill-down.
+- Add **View data** to chart toolbars: a table of the plotted, grouped values.
+- Add **Add to dashboard** in the result chart, an actionable empty dashboard,
+  widget **Duplicate**, "Updated hh:mm · n rows" freshness with partial-result
+  flags, and **Retry** / **Edit query** on widget errors. Duplicates reuse the
+  loaded data but still need their own SQL review before running.
+- Hide result-chart controls in dashboard view and fit the dashboard toolbar in
+  two rows; fix "1 queries" wording and the stale dashboard status in chart view.
+- Keep the query-controls test compatible with DBeaver 26.2.5, which removed
+  `DBPApplicationWorkbench`.
+
 ## 0.6.8 — 2026-10-29
 
 - Zoom Report Designer with Ctrl+wheel while retaining ordinary scrolling and

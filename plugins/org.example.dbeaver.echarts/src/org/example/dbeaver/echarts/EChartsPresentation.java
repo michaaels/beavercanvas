@@ -300,6 +300,11 @@ public final class EChartsPresentation extends AbstractPresentation {
 
             registerReportFunctions();
             reportFunction("dbeaverListEditorSessions", arguments -> editorSessions.list(controller == null ? null : controller.getExecutionContext()));
+            // DBeaver asks for confirmation before fetching every row; its dialog must open after the callback returns.
+            reportFunction("dbeaverFetchAllRows", arguments -> {
+                IResultSetController current = controller;
+                return current != null && deferBrowserAction(current::readAllData);
+            });
             registerThemeListener();
             if (!browser.setUrl(allowedPage)) {
                 throw new IllegalStateException("SWT Browser refused to load: " + allowedPage);

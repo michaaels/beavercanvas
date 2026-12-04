@@ -27,6 +27,7 @@ public final class ReportFilesTest {
                 """).getAsJsonObject();
             chart.getAsJsonObject("config").getAsJsonObject("chart").add("map", map);
             chart.getAsJsonObject("config").getAsJsonObject("chart").add("grouping", JsonParser.parseString("{\"aggregate\":\"sum\",\"seriesColumn\":\"sitio\",\"mode\":\"series\",\"password\":\"secret\"}"));
+            chart.getAsJsonObject("config").getAsJsonObject("chart").add("ranking", JsonParser.parseString("{\"sort\":\"desc\",\"limit\":250,\"others\":false,\"password\":\"secret\"}"));
             source.addProperty("executionMode", "editor"); source.addProperty("sessionId", "runtime-only-session");
             chart.getAsJsonObject("config").getAsJsonObject("chart").add("viewport", JsonParser.parseString("""
                 {"dataZoom":[{"start":55,"end":90,"password":"secret"}],
@@ -39,6 +40,8 @@ public final class ReportFilesTest {
             check(!saved.contains("runtime-only-session") && saved.contains("\"executionMode\": \"editor\""), "Session preference must persist without the live session binding");
             var savedGrouping = JsonParser.parseString(saved).getAsJsonObject().getAsJsonArray("widgets").get(0).getAsJsonObject().getAsJsonObject("config").getAsJsonObject("chart").getAsJsonObject("grouping");
             check(savedGrouping.get("aggregate").getAsString().equals("sum") && savedGrouping.get("seriesColumn").getAsString().equals("sitio"), "Chart grouping lost in native persistence");
+            var savedRanking = JsonParser.parseString(saved).getAsJsonObject().getAsJsonArray("widgets").get(0).getAsJsonObject().getAsJsonObject("config").getAsJsonObject("chart").getAsJsonObject("ranking");
+            check(savedRanking.toString().equals("{\"sort\":\"desc\",\"limit\":100,\"others\":false}"), "Chart ranking must persist with bounded limit: " + savedRanking);
             JsonObject savedMap = JsonParser.parseString(saved).getAsJsonObject().getAsJsonArray("widgets").get(0).getAsJsonObject()
                 .getAsJsonObject("config").getAsJsonObject("chart").getAsJsonObject("map");
             check(savedMap.get("location").getAsString().equals("geo") && savedMap.getAsJsonArray("details").size() == 2, "Map fields lost on native save/reopen");

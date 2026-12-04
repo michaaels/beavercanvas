@@ -8,7 +8,7 @@
     {index:4,name:'longitud',kind:'NUMERIC'}, {index:5,name:'latitud',kind:'NUMERIC'}
   ];
   const rows = Array.from({length:90}, (_, i) => [
-    new Date(Date.UTC(2026, 8, Math.floor(i / 3) + 1)).toISOString(), regions[i % 3],
+    new Date(Date.UTC(2026, 8, Math.floor(i / 3) + 1)).toISOString().slice(0, 10), regions[i % 3],
     Math.round(1000 + (i % 3) * 350 + Math.sin(i / 6) * 200 + i * 8),
     Math.round(600 + (i % 3) * 160 + Math.cos(i / 8) * 100 + i * 4),
     [-79.9,-78.5,-77.8][i % 3], [-2.2,-0.2,-1.1][i % 3]

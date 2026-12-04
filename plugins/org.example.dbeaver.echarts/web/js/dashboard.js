@@ -42,6 +42,7 @@
         ...(chartConfiguration.map ? { map: window.DBeaverGeoData.normalize(chartConfiguration.map) } : {}),
         ...(chartConfiguration.viewport ? { viewport: window.DBeaverEChartsAnalytics.normalizeViewport(chartConfiguration.viewport) } : {}),
         ...(chartConfiguration.grouping ? { grouping: window.DBeaverEChartsAnalytics.normalizeGrouping(chartConfiguration.grouping) } : {}),
+        ...(chartConfiguration.ranking ? { ranking: window.DBeaverEChartsAnalytics.normalizeRanking(chartConfiguration.ranking) } : {}),
         yAxes: chartConfiguration.yAxes || {},
         marks: chartConfiguration.marks || {}
       },
@@ -49,6 +50,15 @@
       drillDown: { enabled: true },
       layout: layoutEngine.normalizeLayout(null)
     };
+  }
+
+  /** A copy keeps SQL, connection and chart settings; the layout engine places it near the original. */
+  function duplicateWidget(widget) {
+    const copy = normalizeWidget(JSON.parse(JSON.stringify(widget)));
+    copy.id = nextId();
+    if (copy.titleMode === 'custom') copy.title = `${widget.title} (copy)`.slice(0, 200);
+    copy.layout = layoutEngine.normalizeLayout({ width: widget.layout.width, height: widget.layout.height, x: null, y: widget.layout.y });
+    return copy;
   }
 
   function normalizeSource(source) {
@@ -122,6 +132,7 @@
         ...(chart.map ? { map: window.DBeaverGeoData.normalize(chart.map) } : {}),
         ...(chart.viewport ? { viewport: window.DBeaverEChartsAnalytics.normalizeViewport(chart.viewport) } : {}),
         ...(chart.grouping ? { grouping: window.DBeaverEChartsAnalytics.normalizeGrouping(chart.grouping) } : {}),
+        ...(chart.ranking ? { ranking: window.DBeaverEChartsAnalytics.normalizeRanking(chart.ranking) } : {}),
         colors: (Array.isArray(chart.colors) ? chart.colors : []).filter(value => /^#[\da-f]{6}$/i.test(value)).slice(0, 12), legend: chart.legend !== false,
         yAxes: normalizeDictionary(chart.yAxes),
         marks: normalizeDictionary(chart.marks)
@@ -145,11 +156,11 @@
     root.replaceChildren();
     renderFilters(filterRoot, dashboard, onChange);
     if (!dashboard.widgets.length) {
-      empty.hidden = false;
-      empty.textContent = 'Your dashboard is empty. Choose Add widget to create a chart with its own query.';
+      renderEmptyState(empty, options.emptyState);
       return;
     }
     empty.hidden = true;
+    empty.replaceChildren();
     layoutEngine.placeWidgets(dashboard.widgets);
 
     for (const widget of dashboard.widgets) {
@@ -158,26 +169,65 @@
       element.dataset.widgetId = widget.id;
       applyLayout(element, widget.layout);
 
-      const header = buildHeader(widget, dashboard, onChange, options.onEdit);
+      const loading = widgetRequests?.has(widget.id);
+      const widgetSnapshot = widget.source.kind === 'savedQuery' ? widgetSnapshots?.get(widget.id) : snapshot;
+      const header = buildHeader(widget, dashboard, onChange, options.onEdit, options.onDuplicate);
       const chartElement = document.createElement('div');
       chartElement.className = 'widget-chart';
-      const footer = buildFooter(widget, onChange, onRefresh, widgetRequests?.has(widget.id), options.onCancel);
+      const footer = buildFooter(widget, onChange, onRefresh, loading, options.onCancel,
+        loading ? null : widgetSnapshot, options.loadedAt);
       element.append(header, chartElement, footer);
       addLayoutControls(root, element, header, widget, dashboard, onChange);
       root.appendChild(element);
-      renderWidgetChart(
-        chartElement,
-        widget,
-        dashboard,
-        snapshot,
-        widgetSnapshots?.get(widget.id),
-        widgetErrors?.get(widget.id),
-        widgetRequests?.has(widget.id),
-        theme,
-        renderer,
-        onChange
-      );
+      renderWidgetChart(chartElement, widget, {
+        dashboard, activeSnapshot: snapshot, widgetSnapshot: widgetSnapshots?.get(widget.id),
+        widgetError: widgetErrors?.get(widget.id), widgetLoading: loading, theme, renderer, onChange,
+        onRefresh, onEdit: options.onEdit
+      });
     }
+  }
+
+  function renderEmptyState(element, emptyState) {
+    element.hidden = false;
+    element.replaceChildren();
+    const panel = document.createElement('div');
+    panel.className = 'empty-state';
+    const title = document.createElement('h2');
+    title.textContent = emptyState?.title || 'Your dashboard is empty';
+    const text = document.createElement('p');
+    text.textContent = emptyState?.text || 'Choose Add widget to create a chart with its own query.';
+    panel.append(title, text);
+    const actions = document.createElement('div');
+    actions.className = 'empty-state-actions';
+    for (const action of emptyState?.actions || []) actions.append(actionButton(action.label, action.run, action.primary));
+    if (actions.childElementCount) panel.append(actions);
+    element.append(panel);
+  }
+
+  function actionButton(label, run, primary = false) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    if (primary) button.className = 'primary-action';
+    button.addEventListener('click', run);
+    return button;
+  }
+
+  /** Loading, error and empty widget states explain what happened and offer the next step. */
+  function widgetMessage(element, text, actions = [], tone = 'info') {
+    element.classList.add('message', `widget-message-${tone}`);
+    const body = document.createElement('div');
+    body.className = 'widget-message';
+    const paragraph = document.createElement('p');
+    paragraph.textContent = text;
+    body.append(paragraph);
+    if (actions.length) {
+      const buttons = document.createElement('div');
+      buttons.className = 'widget-message-actions';
+      for (const action of actions) buttons.append(actionButton(action.label, action.run, action.primary));
+      body.append(buttons);
+    }
+    element.replaceChildren(body);
   }
 
   function applyLayout(element, layout) {
@@ -344,7 +394,7 @@
     try { handle.setPointerCapture?.(pointerId); } catch (error) { /* Document listeners also cover older SWT browsers. */ }
   }
 
-  function buildHeader(widget, dashboard, onChange, onEdit) {
+  function buildHeader(widget, dashboard, onChange, onEdit, onDuplicate) {
     const header = document.createElement('header');
     header.className = 'widget-header';
     const move = document.createElement('button');
@@ -387,11 +437,18 @@
     edit.setAttribute('aria-label', `Edit ${widget.title}`);
     edit.title = 'Edit SQL, connection and chart';
     edit.addEventListener('click', () => onEdit?.(widget));
-    header.append(move, title, source, edit, remove);
+    const duplicate = document.createElement('button');
+    duplicate.type = 'button';
+    duplicate.className = 'widget-duplicate';
+    duplicate.textContent = '⧉';
+    duplicate.title = 'Duplicate widget';
+    duplicate.setAttribute('aria-label', `Duplicate ${widget.title}`);
+    duplicate.addEventListener('click', () => onDuplicate?.(widget));
+    header.append(move, title, source, edit, ...(onDuplicate ? [duplicate] : []), remove);
     return header;
   }
 
-  function buildFooter(widget, onChange, onRefresh, loading, onCancel) {
+  function buildFooter(widget, onChange, onRefresh, loading, onCancel, snapshot, loadedAt) {
     const footer = document.createElement('footer');
     footer.className = 'widget-footer';
     const policy = document.createElement('select');
@@ -417,48 +474,60 @@
     refresh.addEventListener('click', () => loading ? onCancel?.(widget) : onRefresh(widget));
 
     footer.append(policy, refresh);
+    const meta = freshness(snapshot, loadedAt?.(snapshot));
+    if (meta) footer.append(meta);
     return footer;
   }
 
-  function renderWidgetChart(
-    element,
-    widget,
-    dashboard,
-    activeSnapshot,
-    widgetSnapshot,
-    widgetError,
-    widgetLoading,
-    theme,
-    renderer,
-    onChange
-  ) {
+  /** "Updated 14:32 · 1,204 rows", flagged when the widget shows a partial result. */
+  function freshness(snapshot, loadedAt) {
+    if (!snapshot?.rows) return null;
+    const meta = document.createElement('span');
+    meta.className = 'widget-meta';
+    const parts = [];
+    if (loadedAt) parts.push(`Updated ${new Date(loadedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+    parts.push(`${snapshot.rows.length.toLocaleString()} ${snapshot.rows.length === 1 ? 'row' : 'rows'}`);
+    meta.textContent = parts.join(' · ');
+    if (loadedAt) meta.title = `Data loaded ${new Date(loadedAt).toLocaleString()}`;
+    if (snapshot.truncated || snapshot.hasMoreData) {
+      const partial = document.createElement('span');
+      partial.className = 'widget-partial';
+      partial.textContent = 'Partial';
+      partial.title = 'The query returned more rows than the chart limit. Aggregate with GROUP BY for complete totals.';
+      meta.append(' ', partial);
+    }
+    return meta;
+  }
+
+  function renderWidgetChart(element, widget, state) {
+    const { dashboard, activeSnapshot, widgetSnapshot, widgetError, widgetLoading, theme, renderer, onChange } = state;
+    const retry = { label: 'Retry', primary: true, run: () => state.onRefresh?.(widget) };
+    const edit = { label: 'Edit query', run: () => state.onEdit?.(widget) };
     if (widgetLoading) {
-      element.classList.add('message');
-      element.textContent = 'Loading widget query…';
+      widgetMessage(element, 'Running query…', [], 'loading');
       return;
     }
     if (widgetError) {
-      element.classList.add('message');
-      element.textContent = widgetError;
+      widgetMessage(element, widgetError, [retry, edit], 'error');
       return;
     }
     const snapshot = widget.source.kind === 'savedQuery' ? widgetSnapshot : activeSnapshot;
     if (snapshot?.rows?.length === 0) {
-      element.classList.add('message');
-      element.textContent = 'The query returned no rows.';
+      widgetMessage(element, 'The query returned no rows.', [edit]);
       return;
     }
     const context = buildContext(widget, dashboard, snapshot, theme);
     if (!context) {
-      element.classList.add('message');
-      element.textContent = widget.source.kind === 'savedQuery' && !widgetSnapshot
-        ? 'Review SQL and run the widget query to load its data.'
-        : 'Run the widget source query or select compatible columns.';
+      const waiting = widget.source.kind === 'savedQuery' && !widgetSnapshot;
+      widgetMessage(element, waiting
+        ? 'Review the SQL, then run this widget to load its data.'
+        : 'The returned columns no longer match this chart. Edit the widget to choose them again.',
+      waiting ? [{ ...retry, label: 'Review and run' }, edit] : [edit]);
       return;
     }
     let option;
     try { option = window.DBeaverEChartsAnalytics.buildOption(context); }
-    catch (error) { element.classList.add('message'); element.textContent = error.message; return; }
+    catch (error) { widgetMessage(element, error.message, [edit], 'error'); return; }
     const chart = window.echarts.init(element, null, { renderer });
     chartInstances.set(widget.id, chart);
     if (typeof ResizeObserver === 'function') {
@@ -505,7 +574,7 @@
       yIndices,
       yAxes,
       chartType: widget.chart.chartType,
-      map: widget.chart.map, grouping: widget.chart.grouping,
+      map: widget.chart.map, grouping: widget.chart.grouping, ranking: widget.chart.ranking,
       viewport: widget.chart.viewport, colors: widget.chart.colors, legend: widget.chart.legend,
       dashboard: true,
       marks: widget.chart.marks,
@@ -561,6 +630,7 @@
 
   window.DBeaverEChartsDashboard = Object.freeze({
     withoutSessions,
+    duplicateWidget,
     SCHEMA_VERSION,
     createDashboard,
     createWidget,

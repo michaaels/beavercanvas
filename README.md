@@ -45,6 +45,26 @@ Consulta la [guía de instalación](docs/P2-UPDATE-SITE.md), la
 La [interfaz de BeaverCanvas](docs/UX-IMPROVEMENTS.md) incorpora acciones
 agrupadas y configuración de gráficos por etapas; incluye capturas del desarrollo.
 
+## Análisis BI desde el resultado
+
+Al abrir **BeaverCanvas** sobre un `SELECT`:
+
+- **Cifras clave** del valor principal: total, promedio, mínimo, máximo, filas y
+  la última fecha comparada con la anterior. La insignia **Partial** avisa
+  cuando las cifras no cubren todas las filas.
+- Si DBeaver solo leyó el primer bloque de filas, un aviso lo indica y ofrece
+  **Fetch all rows**, con la confirmación propia de DBeaver.
+- Si la categoría se repite (por ejemplo, una fecha con varios sitios), se
+  agregan los valores y se separa una serie por sitio; **Show raw rows** vuelve
+  a las filas originales. Las configuraciones guardadas no se modifican.
+- **Group & sort** ordena por valor o nombre y conserva el Top 5/10/20/50
+  agrupando el resto en **Others**; funciona también en dashboards y reportes.
+- **View data** muestra la tabla de valores del gráfico; números y fechas se
+  formatean en ejes, leyendas y tooltips.
+- **Add to dashboard** lleva el gráfico, su SQL y sus datos al dashboard. Cada
+  widget muestra la hora de actualización y el número de filas, y permite
+  duplicarlo, reintentar o editar su consulta tras un error.
+
 ## Funcionalidades en imágenes
 
 Las [mejoras de edición directa](docs/REPORT-AUTHORING-UX.md) incluyen texto sobre
