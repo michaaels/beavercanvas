@@ -22,6 +22,11 @@
   widget **Duplicate**, "Updated hh:mm · n rows" freshness with partial-result
   flags, and **Retry** / **Edit query** on widget errors. Duplicates reuse the
   loaded data but still need their own SQL review before running.
+- Make the Report Designer **/** menu a type-ahead palette: best matches first
+  with the matched letters highlighted, descriptions, English and Spanish search
+  words (`/tabla`, `/gráfico`, `/fecha`), chart presets (`/pie`, `/barras`),
+  **Tab** to insert and **Backspace** on an empty search to cancel. Typing **/**
+  on an empty line of a paragraph inserts the component right below it.
 - Hide result-chart controls in dashboard view and fit the dashboard toolbar in
   two rows; fix "1 queries" wording and the stale dashboard status in chart view.
 - Keep the query-controls test compatible with DBeaver 26.2.5, which removed

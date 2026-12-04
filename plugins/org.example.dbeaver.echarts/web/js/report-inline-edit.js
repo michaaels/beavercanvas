@@ -1,5 +1,30 @@
 (() => {
   'use strict';
+  /** True when the caret is collapsed at the start of a line with nothing typed on it. */
+  function caretOnEmptyLine(text) {
+    const selection = window.getSelection();
+    if (!selection.rangeCount || !selection.isCollapsed || !text.contains(selection.anchorNode)) return false;
+    const before = document.createRange(); before.selectNodeContents(text); before.setEnd(selection.anchorNode, selection.anchorOffset);
+    const after = document.createRange(); after.selectNodeContents(text); after.setStart(selection.anchorNode, selection.anchorOffset);
+    const head = before.toString(), tail = after.toString();
+    return head.endsWith('\n') && (tail === '' || tail.startsWith('\n'));
+  }
+  /** Where the menu should open: the caret when the browser can measure it, else the text box. */
+  function caretBounds(text) {
+    const selection = window.getSelection(), box = text.getBoundingClientRect();
+    const rect = selection.rangeCount ? selection.getRangeAt(0).getClientRects()[0] : null;
+    return rect && rect.height ? rect : { left: box.left, top: box.bottom - 20, bottom: box.bottom };
+  }
+  /** Returns a function that puts the focus and caret back, used when the menu is cancelled. */
+  function keepCaret(text) {
+    const selection = window.getSelection(), range = selection.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+    return () => {
+      if (!text.isConnected) return;
+      text.focus();
+      if (range) { selection.removeAllRanges(); selection.addRange(range); }
+    };
+  }
+
   function create(root, hooks) {
     let blank = null, caret = null;
     const editable = '[contenteditable]:not([contenteditable="false"])';
@@ -26,9 +51,14 @@
       text.addEventListener('input', () => hooks.text(widget.id, text.innerText.replace(/\r\n/g, '\n')));
       text.addEventListener('blur', () => hooks.end());
       text.addEventListener('keydown', event => {
-        if (event.key === '/' && !event.ctrlKey && !event.metaKey && !text.textContent.trim()) {
-          event.preventDefault(); event.stopPropagation();
-          hooks.commands({ ...widget, replaceId: widget.id }, text.getBoundingClientRect());
+        if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          // An empty text becomes the component; on an empty line of a paragraph the component goes below it.
+          const empty = !text.textContent.trim(), line = !empty && caretOnEmptyLine(text);
+          if (empty || line) {
+            event.preventDefault(); event.stopPropagation();
+            const restore = keepCaret(text);
+            hooks.commands(empty ? { ...widget, replaceId: widget.id, restore } : { afterId: widget.id, restore }, caretBounds(text));
+          }
         }
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); text.blur(); frame.focus(); }
       });
