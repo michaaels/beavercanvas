@@ -10,7 +10,7 @@
     { id: 'horizontalBar', label: 'Horizontal bar', group: 'Comparison', hint: 'Compare categories with long names. Category labels appear on the vertical axis.' },
     { id: 'stackedBar', label: 'Stacked bar', group: 'Comparison', hint: 'Compare parts of a total by category. Use series with the same units; all series share one axis.', singleAxis: true },
     { id: 'radar', label: 'Radar', group: 'Comparison', hint: 'Compare categories across several numeric measures.' },
-      { id: 'pie', label: 'Pie / ring', group: 'Composition', singleValue: true, hint: 'Choose one numeric value to compare category proportions. A pie has no left or right axes.' },
+    { id: 'pie', label: 'Pie / ring', group: 'Composition', singleValue: true, hint: 'Choose one numeric value to compare category proportions. A pie has no left or right axes.' },
     { id: 'treemap', label: 'Treemap', group: 'Composition', hint: 'Show category proportions as rectangles using the first selected series.' },
     { id: 'funnel', label: 'Funnel', group: 'Composition', hint: 'Compare stages using the first selected numeric series.' },
     { id: 'scatter', label: 'Scatter', group: 'Distribution', hint: 'Compare numeric X and Y values to find relationships.' },
@@ -34,6 +34,37 @@
   };
   const displayValue = value => value === null || value === undefined ? '(null)' : String(value);
   const numericValues = (rows, index) => rows.map(row => toNumber(row[index])).filter(Number.isFinite);
+
+  // Readable numbers: grouped digits in tooltips, compact notation on crowded value axes.
+  const preciseNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+  const compactNumber = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+  function formatNumber(value) {
+    const number = toNumber(value);
+    return Number.isFinite(number) ? preciseNumber.format(number) : displayValue(value);
+  }
+  function formatCompactNumber(value) {
+    const number = toNumber(value);
+    if (!Number.isFinite(number)) return displayValue(value);
+    return Math.abs(number) >= 10000 ? compactNumber.format(number) : preciseNumber.format(number);
+  }
+  const formatTooltipValue = value => Array.isArray(value) ? value.map(formatNumber).join(' / ') : formatNumber(value);
+
+  const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+  const calendarDate = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  const calendarDateUtc = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' });
+  const calendarDateTime = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  /** SQL DATE values arrive as YYYY-MM-DD; timestamps arrive as instants and show in local time. */
+  function formatDate(value) {
+    if (typeof value === 'string' && DATE_ONLY.test(value)) return calendarDateUtc.format(new Date(`${value}T00:00:00Z`));
+    const time = typeof value === 'number' ? value : Date.parse(value);
+    if (value === null || value === undefined || value === '' || !Number.isFinite(time)) return displayValue(value);
+    const date = new Date(time);
+    const midnight = !date.getHours() && !date.getMinutes() && !date.getSeconds() && !date.getMilliseconds();
+    return (midnight ? calendarDate : calendarDateTime).format(date);
+  }
+  /** Display-only labels: chart data keeps raw values so filters and drill-down still match rows. */
+  const categoryLabeler = column => column?.kind === 'DATETIME' ? formatDate : displayValue;
+  const escapeHtml = value => String(value ?? '(null)').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
 
   function extent(values, fallbackMinimum = 0, fallbackMaximum = 1) {
     if (!values.length) return [fallbackMinimum, fallbackMaximum];
@@ -128,6 +159,232 @@
     return { ...context, rows, columns: resultColumns, xIndex: 0, yIndices: resultColumns.slice(1).map((_, index) => index + 1), yAxes: axes };
   }
 
+  /*
+   * Ranking orders categories and optionally keeps the largest N, folding the rest into
+   * one "Others" category. It runs on the loaded rows before grouping, so every aggregate
+   * (including the Others bucket) is computed from the original values.
+   */
+  const RANKING_SORTS = ['none', 'desc', 'asc', 'label'];
+  const RANKING_LIMITS = [0, 5, 10, 20, 50];
+  const COMPOSITION_TYPES = new Set(['pie', 'treemap', 'funnel']);
+  const CATEGORY_BAR_TYPES = new Set(['bar', 'horizontalBar', 'stackedBar']);
+  const LINE_TYPES = new Set(['line', 'area', 'stackedArea']);
+  const labelCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+  function normalizeRanking(value) {
+    const limit = Math.round(Number(value?.limit));
+    return {
+      sort: RANKING_SORTS.includes(value?.sort) ? value.sort : 'none',
+      limit: Number.isFinite(limit) && limit > 0 ? Math.min(limit, 100) : 0,
+      others: value?.others !== false
+    };
+  }
+  const isRankingActive = ranking => Boolean(ranking) && (ranking.sort !== 'none' || ranking.limit > 0);
+
+  /** Time and numeric axes keep their natural order; ranking applies to category axes. */
+  function canRank(chartType, xColumn) {
+    if (COMPOSITION_TYPES.has(chartType) || CATEGORY_BAR_TYPES.has(chartType)) return true;
+    return LINE_TYPES.has(chartType) && xColumn?.kind !== 'DATETIME' && xColumn?.kind !== 'NUMERIC';
+  }
+
+  function categoryMetrics(rows, xIndex, yIndex, aggregate) {
+    const metrics = new Map();
+    for (const row of rows) {
+      const key = displayValue(row[xIndex]);
+      if (!metrics.has(key)) metrics.set(key, { rows: 0, count: 0, sum: 0, min: Infinity, max: -Infinity });
+      const metric = metrics.get(key), value = toNumber(row[yIndex]);
+      metric.rows++;
+      if (!Number.isFinite(value)) continue;
+      metric.count++; metric.sum += value; metric.min = Math.min(metric.min, value); metric.max = Math.max(metric.max, value);
+    }
+    const score = metric => aggregate === 'count' ? metric.rows
+      : !metric.count ? -Infinity
+      : aggregate === 'average' ? metric.sum / metric.count
+      : aggregate === 'min' ? metric.min
+      : aggregate === 'max' ? metric.max
+      : metric.sum;
+    return new Map([...metrics].map(([key, metric]) => [key, score(metric)]));
+  }
+
+  function rankedContext(context) {
+    const ranking = normalizeRanking(context.ranking);
+    const { rows, columns, xIndex, yIndices } = context;
+    if (!isRankingActive(ranking) || !yIndices?.length || !canRank(context.chartType, columns[xIndex])) return context;
+    const scores = categoryMetrics(rows, xIndex, yIndices[0], normalizeGrouping(context.grouping).aggregate);
+    const byScore = (left, right) => scores.get(right) - scores.get(left);
+    const kept = ranking.limit ? new Set([...scores.keys()].sort(byScore).slice(0, ranking.limit)) : new Set(scores.keys());
+    // Without an explicit sort, the kept categories retain the query's order.
+    const order = [...scores.keys()].filter(key => kept.has(key));
+    if (ranking.sort === 'desc') order.sort(byScore);
+    else if (ranking.sort === 'asc') order.sort((left, right) => byScore(right, left));
+    else if (ranking.sort === 'label') order.sort(labelCollator.compare);
+    const position = new Map(order.map((key, index) => [key, index]));
+    const folded = scores.size - kept.size;
+    const othersLabel = ranking.others && folded > 0 ? `Others (${folded})` : null;
+    const ranked = [], others = [];
+    for (const row of rows) {
+      const key = displayValue(row[xIndex]);
+      if (kept.has(key)) ranked.push({ row, position: position.get(key) });
+      else if (othersLabel) {
+        const relabeled = row.slice();
+        relabeled[xIndex] = othersLabel;
+        others.push(relabeled);
+      }
+    }
+    ranked.sort((left, right) => left.position - right.position);
+    // Ungrouped line and area charts plot every row, so the folded rows become one summed point.
+    const grouping = normalizeGrouping(context.grouping);
+    const ungrouped = grouping.aggregate === 'none' && !grouping.seriesColumn;
+    const tail = ungrouped && others.length > 1 ? [sumRows(others, yIndices)] : others;
+    return { ...context, rows: [...ranked.map(item => item.row), ...tail], rankedOrder: ranking.sort !== 'none', othersLabel };
+  }
+
+  /** One row holding the sum of each measure; measures without any number stay empty. */
+  function sumRows(rows, yIndices) {
+    const combined = rows[0].slice();
+    for (const yIndex of yIndices) {
+      let total = null;
+      for (const row of rows) {
+        const value = toNumber(row[yIndex]);
+        if (Number.isFinite(value)) total = (total ?? 0) + value;
+      }
+      combined[yIndex] = total;
+    }
+    return combined;
+  }
+
+  /** Pie, funnel and treemap names stay raw for drill-down; labels, legend and tooltip show dates readably. */
+  function labelCompositionItems(option, context) {
+    const labelOf = categoryLabeler(context.columns[context.xIndex]);
+    if (labelOf === displayValue) return option;
+    const series = option.series[0];
+    series.label = { ...series.label, formatter: params => labelOf(params.name) };
+    if (option.legend) option.legend.formatter = name => labelOf(name);
+    option.tooltip.formatter = params => `${params.marker || ''}${escapeHtml(labelOf(params.name))}: ${escapeHtml(formatNumber(params.value))}`
+      + (params.percent === undefined ? '' : ` (${params.percent}%)`);
+    return option;
+  }
+
+  /** Composition charts sort by value unless the user chose an order; Others always closes the list. */
+  function orderSlices(items, context) {
+    const others = items.filter(item => item.name === context.othersLabel);
+    const named = items.filter(item => item.name !== context.othersLabel);
+    if (!context.rankedOrder) named.sort((left, right) => right.value - left.value);
+    return [...named, ...others];
+  }
+
+  /*
+   * Suggests aggregation when the category repeats, which otherwise draws a zigzag line.
+   * A low-cardinality text column that explains the repetition becomes separate series.
+   */
+  const MAX_SUGGESTED_SERIES = 12;
+  function suggestGrouping({ rows, columns, xIndex, chartType }) {
+    const xColumn = columns?.[xIndex];
+    if (!CARTESIAN_TYPES.has(chartType) || chartType === 'scatter' || !xColumn || xColumn.kind === 'NUMERIC') return null;
+    const sample = rows.length > 20000 ? rows.slice(0, 20000) : rows;
+    if (sample.length < 2) return null;
+    const xKeys = sample.map(row => displayValue(row[xIndex]));
+    if (new Set(xKeys).size === sample.length) return null;
+    let best = null;
+    columns.forEach((column, index) => {
+      if (index === xIndex || column.kind !== 'STRING') return;
+      const values = new Set(), pairs = new Set();
+      for (let rowIndex = 0; rowIndex < sample.length; rowIndex++) {
+        const value = displayValue(sample[rowIndex][index]);
+        values.add(value);
+        if (values.size > MAX_SUGGESTED_SERIES) return;
+        pairs.add(`${xKeys[rowIndex]}\u0000${value}`);
+      }
+      const uniqueness = pairs.size / sample.length;
+      if (values.size < 2 || uniqueness < 0.9) return;
+      if (!best || uniqueness > best.uniqueness || uniqueness === best.uniqueness && values.size < best.size) {
+        best = { name: column.name, uniqueness, size: values.size };
+      }
+    });
+    return { aggregate: 'sum', seriesColumn: best?.name || '', mode: 'series' };
+  }
+
+  function sortByAxisValue(pairs, kind) {
+    const key = kind === 'DATETIME'
+      ? value => typeof value === 'number' ? value : Date.parse(value)
+      : value => toNumber(value);
+    // Values that cannot be ordered keep their relative position at the end.
+    const compare = (left, right) => {
+      const leftValid = Number.isFinite(left.key), rightValid = Number.isFinite(right.key);
+      if (leftValid && rightValid) return left.key - right.key;
+      return leftValid === rightValid ? 0 : leftValid ? -1 : 1;
+    };
+    return pairs.map(pair => ({ pair, key: key(pair[0]) })).sort(compare).map(item => item.pair);
+  }
+
+  const DATA_TABLE_ROW_LIMIT = 5000;
+  /** Builds the "Data" toolbox table with DOM text nodes; category labels come from query results. */
+  function dataTable(option, theme, horizontal, labelOf) {
+    const series = (option.series || []).filter(item => Array.isArray(item.data));
+    const axes = [].concat(option.xAxis || [], option.yAxis || []);
+    const categoryAxis = axes.find(axis => axis?.type === 'category' && Array.isArray(axis.data));
+    // A category can repeat within a series (raw line rows): each occurrence gets its own table row,
+    // and the n-th occurrence of a category lines up across series.
+    const rows = new Map();
+    series.forEach((item, seriesIndex) => {
+      const occurrences = new Map();
+      item.data.forEach((datum, position) => {
+        let label, value;
+        if (Array.isArray(datum)) [label, value] = horizontal ? [datum[1], datum[0]] : datum;
+        else if (datum && typeof datum === 'object') { label = datum.name; value = Array.isArray(datum.value) ? datum.value.at(-1) : datum.value; }
+        else { label = categoryAxis?.data?.[position] ?? position + 1; value = datum; }
+        const category = displayValue(label), occurrence = occurrences.get(category) || 0;
+        occurrences.set(category, occurrence + 1);
+        const key = JSON.stringify([category, occurrence]);
+        if (!rows.has(key)) rows.set(key, { label: category, values: new Array(series.length).fill(null) });
+        rows.get(key).values[seriesIndex] = value;
+      });
+    });
+    const cell = (tag, text, numeric = false) => {
+      const element = document.createElement(tag);
+      element.textContent = text;
+      element.style.cssText = `padding:4px 10px;border-bottom:1px solid ${theme.border};text-align:${numeric ? 'right' : 'left'};white-space:nowrap`;
+      return element;
+    };
+    const table = document.createElement('table');
+    table.style.cssText = `border-collapse:collapse;font:12px/1.4 system-ui,sans-serif;color:${theme.foreground};min-width:60%`;
+    const head = document.createElement('tr');
+    const categoryName = (horizontal ? option.yAxis?.[0]?.name : option.xAxis?.[0]?.name) || 'Category';
+    head.append(cell('th', categoryName), ...series.map(item => cell('th', item.name || 'Value', true)));
+    table.append(head);
+    for (const { label, values } of [...rows.values()].slice(0, DATA_TABLE_ROW_LIMIT)) {
+      const line = document.createElement('tr');
+      line.append(cell('td', labelOf(label)), ...values.map(value => cell('td', value === null || value === undefined ? '' : formatNumber(value), true)));
+      table.append(line);
+    }
+    const container = document.createElement('div');
+    container.style.cssText = 'height:100%;overflow:auto;padding:4px 0';
+    container.append(table);
+    if (rows.size > DATA_TABLE_ROW_LIMIT) {
+      const note = document.createElement('p');
+      note.textContent = `Showing the first ${DATA_TABLE_ROW_LIMIT.toLocaleString()} of ${rows.size.toLocaleString()} rows.`;
+      note.style.cssText = `color:${theme.muted};font:12px system-ui,sans-serif`;
+      container.append(note);
+    }
+    return container;
+  }
+  function dataViewFeature(theme, horizontal, labelOf = displayValue) {
+    const accent = theme.dark ? '#58a6e7' : '#21679b';
+    return {
+      title: 'View data',
+      readOnly: true,
+      lang: ['Chart data', 'Close', 'Refresh'],
+      backgroundColor: theme.background,
+      textColor: theme.foreground,
+      textareaColor: theme.background,
+      textareaBorderColor: theme.border,
+      buttonColor: accent,
+      buttonTextColor: theme.dark ? '#152638' : '#ffffff',
+      optionToContent: option => dataTable(option, theme, horizontal, labelOf)
+    };
+  }
+  const DATA_VIEW_TYPES = new Set(['line', 'area', 'bar', 'horizontalBar', 'stackedBar', 'stackedArea', 'pie', 'treemap', 'funnel']);
+
   function toolbox(theme, zoom = false) {
     const feature = { restore: {}, saveAsImage: {} };
     if (zoom) feature.dataZoom = { yAxisIndex: 'none' };
@@ -163,7 +420,8 @@
         confine: true,
         backgroundColor: theme.controlBackground,
         borderColor: theme.border,
-        textStyle: { color: theme.foreground }
+        textStyle: { color: theme.foreground },
+        valueFormatter: formatTooltipValue
       },
       legend: { type: 'scroll', top: context.dashboard ? 8 : 34, left: 12, right: 130, textStyle: { color: theme.foreground } },
       toolbox: toolbox(theme, zoom)
@@ -177,6 +435,17 @@
       nameTextStyle: { color: theme.muted }
     };
     if (includeGrid) axis.splitLine = { lineStyle: { color: theme.grid } };
+    return axis;
+  }
+  /** Date categories (bars, heatmaps) show readable dates on the axis and in the tooltip header. */
+  function datedCategoryAxis(column, theme) {
+    const axisLabel = { hideOverlap: true, color: theme.muted };
+    if (column?.kind !== 'DATETIME') return { axisLabel };
+    return { axisLabel: { ...axisLabel, formatter: formatDate }, axisPointer: { label: { formatter: params => formatDate(params.value) } } };
+  }
+  function valueAxisStyle(theme, includeGrid = false) {
+    const axis = axisStyle(theme, includeGrid);
+    axis.axisLabel.formatter = formatCompactNumber;
     return axis;
   }
 
@@ -231,29 +500,35 @@
             nameGap: 36,
             data: categories,
             ...axisStyle(theme),
-            axisLabel: { hideOverlap: true, color: theme.muted }
+            ...datedCategoryAxis(xColumn, theme)
           }
-        : { type: 'value', name: xColumn.name, scale: true, ...axisStyle(theme, true) };
+        : { type: 'value', name: xColumn.name, scale: true, ...valueAxisStyle(theme, true) };
     option.yAxis = [{
-      type: 'value', name: axisNames.left.join(', '), scale: !bars && !stacked, position: 'left', ...axisStyle(theme, true)
+      type: 'value', name: axisNames.left.join(', '), scale: !bars && !stacked, position: 'left', ...valueAxisStyle(theme, true)
     }];
     if (axisNames.right.length) {
       option.yAxis.push({
-        type: 'value', name: axisNames.right.join(', '), scale: !bars && !stacked, position: 'right', ...axisStyle(theme)
+        type: 'value', name: axisNames.right.join(', '), scale: !bars && !stacked, position: 'right', ...valueAxisStyle(theme)
       });
     }
     option.dataZoom = dataZoom();
-    option.series = yIndices.map(yIndex => {
-      const seriesType = bars ? 'bar' : ['area', 'stackedArea'].includes(chartType) ? 'line' : chartType;
-      const values = bars || stacked ? (() => {
-        const totals = new Map(aggregateByCategory(rows, xIndex, yIndex).map(item => [item.name, item.value]));
-        return categories.map(category => [category, totals.get(category) ?? null]);
-      })() : rows
+    const seriesType = bars ? 'bar' : ['area', 'stackedArea'].includes(chartType) ? 'line' : chartType;
+    const categoryTotals = yIndex => {
+      const totals = new Map(aggregateByCategory(rows, xIndex, yIndex).map(item => [item.name, item.value]));
+      return categories.map(category => [category, totals.get(category) ?? null]);
+    };
+    const pointValues = yIndex => {
+      const pairs = rows
         .map(row => {
           const category = useCategoryAxis ? displayValue(row[xIndex]) : useTimeAxis ? row[xIndex] : toNumber(row[xIndex]);
           return [category, toNumber(row[yIndex])];
         })
         .filter(pair => pair[0] != null && Number.isFinite(pair[1]) && (useCategoryAxis || useTimeAxis || Number.isFinite(pair[0])));
+      // Lines follow the axis even when the query returns rows out of order.
+      return seriesType === 'line' && !useCategoryAxis ? sortByAxisValue(pairs, xColumn.kind) : pairs;
+    };
+    option.series = yIndices.map(yIndex => {
+      const values = bars || stacked ? categoryTotals(yIndex) : pointValues(yIndex);
       return {
         name: columns[yIndex].name,
         type: seriesType,
@@ -297,7 +572,6 @@
     const yIndex = yIndices[0];
     const option = baseOption(context);
     option.tooltip.trigger = 'item';
-      option.tooltip.valueFormatter = value => new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value);
     option.legend = { type: 'scroll', bottom: 5, textStyle: { color: theme.foreground } };
     option.series = [{
       name: columns[yIndex].name,
@@ -305,9 +579,9 @@
       radius: ['25%', '68%'],
       center: ['50%', '50%'],
       minAngle: 1,
-      data: aggregateByCategory(rows, xIndex, yIndex).sort((left, right) => right.value - left.value)
+      data: orderSlices(aggregateByCategory(rows, xIndex, yIndex), context)
     }];
-    return option;
+    return labelCompositionItems(option, context);
   }
 
   function buildGauge(context) {
@@ -326,8 +600,8 @@
       max: maximum,
       progress: { show: true, width: 14 },
       axisLine: { lineStyle: { width: 14 } },
-      axisLabel: { color: theme.muted },
-      detail: { valueAnimation: context.rowCount <= 2000, color: theme.foreground, formatter: '{value}' },
+      axisLabel: { color: theme.muted, formatter: formatCompactNumber },
+      detail: { valueAnimation: context.rowCount <= 2000, color: theme.foreground, formatter: formatNumber },
       data: [{ name: 'Average', value: Number.isFinite(value) ? Number(value.toPrecision(8)) : 0 }]
     }];
     return option;
@@ -370,7 +644,7 @@
     const [minimum, maximum] = extent(data.map(item => item[2]));
     const option = baseOption(context, true);
     option.grid = { left: 90, right: 70, top: 70, bottom: 64, containLabel: true };
-    option.xAxis = { type: 'category', name: columns[xIndex].name, data: categories, ...axisStyle(theme) };
+    option.xAxis = { type: 'category', name: columns[xIndex].name, data: categories, ...axisStyle(theme), ...datedCategoryAxis(columns[xIndex], theme) };
     option.yAxis = { type: 'category', data: yIndices.map(index => columns[index].name), ...axisStyle(theme) };
     option.dataZoom = dataZoom();
     option.visualMap = { min: minimum, max: maximum, calculable: true, right: 8, top: 90, textStyle: { color: theme.muted } };
@@ -383,7 +657,7 @@
     const option = baseOption(context);
     option.grid = { left: 62, right: 28, top: 70, bottom: 48, containLabel: true };
     option.xAxis = { type: 'category', data: yIndices.map(index => columns[index].name), ...axisStyle(theme) };
-    option.yAxis = { type: 'value', scale: true, ...axisStyle(theme, true) };
+    option.yAxis = { type: 'value', scale: true, ...valueAxisStyle(theme, true) };
     option.series = [{ name: 'Distribution', type: 'boxplot', data: yIndices.map(index => boxplot(numericValues(rows, index))) }];
     return option;
   }
@@ -394,9 +668,9 @@
     option.legend = undefined;
     option.series = [{
       name: 'Value', type: 'treemap', roam: true, nodeClick: 'zoomToNode', breadcrumb: { show: true },
-      data: aggregateByCategory(context.rows, context.xIndex, context.yIndices[0]).sort((left, right) => right.value - left.value)
+      data: orderSlices(aggregateByCategory(context.rows, context.xIndex, context.yIndices[0]), context)
     }];
-    return option;
+    return labelCompositionItems(option, context);
   }
 
   function buildFunnel(context) {
@@ -404,10 +678,10 @@
     option.tooltip.trigger = 'item';
     option.legend = { type: 'scroll', bottom: 5, textStyle: { color: context.theme.foreground } };
     option.series = [{
-      name: 'Value', type: 'funnel', left: '12%', top: 72, bottom: 42, width: '76%', sort: 'descending', gap: 2,
-      data: aggregateByCategory(context.rows, context.xIndex, context.yIndices[0]).sort((left, right) => right.value - left.value)
+      name: 'Value', type: 'funnel', left: '12%', top: 72, bottom: 42, width: '76%', sort: context.rankedOrder ? 'none' : 'descending', gap: 2,
+      data: orderSlices(aggregateByCategory(context.rows, context.xIndex, context.yIndices[0]), context)
     }];
-    return option;
+    return labelCompositionItems(option, context);
   }
 
   function buildMap(context) {
@@ -417,7 +691,7 @@
     if (rows.length && !result.points.length) throw new Error('No valid map points. Check the coordinate format, order, WGS84 ranges and numeric value.');
     const data = result.points;
     const valueName = map.value || 'Locations';
-    const escape = value => String(value ?? '(null)').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
+    const escape = escapeHtml;
     const [minimum, maximum] = extent(data.map(item => item.value[2]));
     const option = baseOption(context);
     option.title.text = `${valueName} by location`;
@@ -503,9 +777,16 @@
     chart.on('restore', () => changed({}));
   }
   function buildOption(context) {
-    const grouped = groupedContext(context), option = buildBaseOption(grouped), view = normalizeViewport(context.viewport);
-    if (grouped !== context && option.title) option.title.text = titleText(context.columns, context.xIndex, context.yIndices)
+    const ranked = rankedContext(context), grouped = groupedContext(ranked);
+    const option = buildBaseOption(grouped), view = normalizeViewport(context.viewport);
+    if (grouped !== ranked && option.title) option.title.text = titleText(context.columns, context.xIndex, context.yIndices)
       + (context.grouping?.seriesColumn ? ` / ${context.grouping.seriesColumn}` : '');
+    const limit = ranked !== context ? normalizeRanking(context.ranking).limit : 0;
+    if (limit && option.title) option.title.text += ` · top ${limit}`;
+    if (DATA_VIEW_TYPES.has(context.chartType) && option.toolbox?.feature) {
+      option.toolbox.feature.dataView = dataViewFeature(context.theme, context.chartType === 'horizontalBar',
+        categoryLabeler(grouped.columns[grouped.xIndex]));
+    }
     if (view.dataZoom && Array.isArray(option.dataZoom)) option.dataZoom.forEach((zoom, index) => Object.assign(zoom, view.dataZoom[index] || view.dataZoom[0] || {}));
     if (view.geo && option.geo) Object.assign(option.geo, view.geo);
     if (Array.isArray(context.colors) && context.colors.length) option.color = context.colors;
@@ -522,7 +803,9 @@
     return (names ? `${names}${config.xColumn && config.chartType !== 'gauge' ? ` by ${config.xColumn}` : ''}${config.grouping?.seriesColumn ? ` / ${config.grouping.seriesColumn}` : ''}` : 'Chart').slice(0, 200);
   }
   window.DBeaverEChartsAnalytics = Object.freeze({ buildOption, chartTitle, displayValue, hasRenderableData, toNumber, CHART_TYPES, populateTypes,
-    normalizeViewport, viewportOf, watchViewport, normalizeGrouping, groupedContext, canGroup, canSplitGroup: type => CARTESIAN_TYPES.has(type) });
+    normalizeViewport, viewportOf, watchViewport, normalizeGrouping, groupedContext, canGroup, canSplitGroup: type => CARTESIAN_TYPES.has(type),
+    normalizeRanking, isRankingActive, canRank, rankedContext, suggestGrouping, formatNumber, formatCompactNumber, formatDate,
+    RANKING_LIMITS: Object.freeze([...RANKING_LIMITS]) });
   if (typeof document !== 'undefined') {
     const select = document.getElementById('chartType'); if (select) populateTypes(select);
   }

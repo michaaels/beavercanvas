@@ -138,6 +138,8 @@ button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-v
 .chart-wrap, .dashboard-workspace { position: absolute; inset: 0; }
 .chart-wrap[hidden], .dashboard-workspace[hidden] { display: none; }
 #chart { position: absolute; inset: 0; }
+.chart-wrap { display: flex; flex-direction: column; }
+.chart-canvas { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; }
 .dashboard-workspace { overflow: auto; background: var(--bg); }
 .dashboard-filters {
   position: sticky;
@@ -409,3 +411,149 @@ button:focus-visible, select:focus-visible, input:focus-visible, summary:focus-v
 .grouping-fields { min-width: 280px; max-width: min(390px,85vw); }
 .grouping-fields label, .widget-editor-grouping label { display: grid; gap: 5px; }
 .grouping-fields p { white-space: normal; font-size: 12px; line-height: 1.45; color: var(--muted); margin: 0; }
+
+/* Result view: notices explain partial or regrouped data and offer the next step. */
+:root { --warning: #9a6416; --positive: #2f7d4a; --negative: #b42318; }
+.dark-theme { --warning: #e0a84f; --positive: #6cc08b; --negative: #f08a7e; }
+.result-notices { display: grid; gap: 1px; border-bottom: 1px solid var(--border); }
+.result-notices[hidden], .result-summary[hidden] { display: none; }
+.result-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 6px 12px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
+  font-size: 12px;
+}
+.result-notice-warning { border-left-color: var(--warning); background: color-mix(in srgb, var(--warning) 10%, var(--bg)); }
+.result-notice span { flex: 1 1 320px; min-width: 0; }
+.result-notice button, .empty-state button, .widget-message button {
+  min-height: 26px;
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  cursor: pointer;
+}
+.result-notice button:hover, .empty-state button:hover, .widget-message button:hover { border-color: var(--accent); }
+.result-notice-warning button:first-of-type { border-color: var(--warning); }
+:is(.empty-state, .widget-message) .primary-action { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.dark-theme :is(.empty-state, .widget-message) .primary-action { color: #152638; }
+
+/* Key figures for the primary measure. Tabular digits keep values aligned while refreshing. */
+.result-summary {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px 12px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--border);
+}
+.summary-measure {
+  align-self: center;
+  max-width: 180px;
+  margin-right: 4px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.summary-card {
+  display: grid;
+  align-content: center;
+  flex: 0 0 auto;
+  min-width: 92px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--control-bg);
+}
+.summary-label { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.summary-value { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.3; }
+.summary-delta { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.summary-delta-up { color: var(--positive); }
+.summary-delta-down { color: var(--negative); }
+.summary-delta-flat { color: var(--muted); }
+.summary-partial, .widget-partial {
+  justify-self: start;
+  padding: 0 6px;
+  border: 1px solid var(--warning);
+  border-radius: 8px;
+  color: var(--warning);
+  font-size: 10px;
+  font-weight: 600;
+}
+@media (max-width: 640px) {
+  .result-summary { padding: 6px 8px; }
+  .summary-card { min-width: 0; padding: 3px 9px; }
+  .summary-value { font-size: 14px; }
+}
+
+/* Dashboard view: chart-only controls configure the result chart, not the widgets. */
+.dashboard-mode .toolbar > .chart-control,
+.dashboard-mode #addToDashboard,
+.standalone-dashboard #addToDashboard { display: none; }
+.display-options .display-check { display: flex; align-items: center; gap: 7px; margin-top: 8px; font-size: 12px; min-width: 0; }
+
+.dashboard-workspace > .message { position: absolute; inset: 0; }
+.empty-state {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  max-width: 460px;
+  padding: 28px 32px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+}
+.empty-state h2 { margin: 0; font-size: 16px; }
+.empty-state p { margin: 0 0 12px; color: var(--muted); line-height: 1.5; }
+.empty-state-actions, .widget-message-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+
+.widget-message { display: grid; justify-items: center; gap: 10px; max-width: 46ch; }
+.widget-message p { margin: 0; overflow-wrap: anywhere; }
+.widget-message-error .widget-message p { color: var(--fg); }
+.widget-message-error .widget-message p::before { content: '⚠ '; color: var(--negative); }
+.widget-message-loading .widget-message p::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  vertical-align: -1px;
+  animation: beavercanvas-spin .8s linear infinite;
+}
+@keyframes beavercanvas-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .widget-message-loading .widget-message p::before { animation: none; } }
+.widget-meta { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.widget-header .widget-duplicate { min-width: 26px; border-color: transparent; }
+.group-fields-check { display: flex !important; align-items: center; gap: 7px; }
+.group-fields-check input { width: auto; }
+
+/* Result dashboard: title, view switch and auxiliary actions share one row; commands sit below. */
+@media (min-width: 720px) {
+  .dashboard-mode:not(.standalone-dashboard) .toolbar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: end;
+    gap: 8px 12px;
+  }
+  .dashboard-mode:not(.standalone-dashboard) .dashboard-actions { display: contents; }
+  .dashboard-mode:not(.standalone-dashboard) .view-control { grid-column: 1; grid-row: 1; min-width: 120px; }
+  .dashboard-mode:not(.standalone-dashboard) .dashboard-heading { grid-column: 2; grid-row: 1; align-self: end; }
+  .dashboard-mode:not(.standalone-dashboard) .toolbar-auxiliary { grid-column: 3; grid-row: 1; align-self: end; }
+  .dashboard-mode:not(.standalone-dashboard) .dashboard-commandbar { grid-column: 1 / 3; grid-row: 2; }
+  .dashboard-mode:not(.standalone-dashboard) #status { grid-column: 3; grid-row: 2; justify-self: end; }
+}

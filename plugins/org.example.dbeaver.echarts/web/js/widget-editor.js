@@ -45,7 +45,7 @@
       sourceChanged();
     });
     elements.Grouping = document.createElement('fieldset'); elements.Grouping.className = 'widget-editor-grouping';
-    const groupingTitle = document.createElement('legend'); groupingTitle.textContent = 'Grouping'; elements.Grouping.append(groupingTitle);
+    const groupingTitle = document.createElement('legend'); groupingTitle.textContent = 'Group and sort'; elements.Grouping.append(groupingTitle);
     elements.GroupFields = document.createElement('div'); elements.Grouping.append(elements.GroupFields); elements.Series.closest('fieldset').after(elements.Grouping);
       const sourceLabel = document.createElement('label'), sourceChoice = document.createElement('select');
       sourceLabel.append(document.createTextNode('Saved query'), sourceChoice); sourceChoice.setAttribute('aria-label', 'Saved query');
@@ -424,7 +424,7 @@
     try {
       const option = window.DBeaverEChartsAnalytics.buildOption({ rows: session.data.rows, columns, rowCount: session.data.rows.length,
         xIndex, yIndices, yAxes: Object.fromEntries(yIndices.map(index => [index, config.yAxes[columns[index].name] || 'left'])),
-        chartType: config.chartType, map: config.map, grouping: config.grouping, marks: config.marks, colors: config.colors, legend: config.legend, viewport: config.viewport, theme: session.theme });
+        chartType: config.chartType, map: config.map, grouping: config.grouping, ranking: config.ranking, marks: config.marks, colors: config.colors, legend: config.legend, viewport: config.viewport, theme: session.theme });
       if (session.step !== 'chart') return;
       chart = window.echarts.init(elements.Preview, null, { renderer: session.renderer });
       chart.setOption(option, { notMerge: true, lazyUpdate: false });

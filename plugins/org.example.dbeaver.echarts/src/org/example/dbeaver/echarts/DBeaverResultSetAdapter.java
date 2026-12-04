@@ -11,6 +11,7 @@ import org.jkiss.dbeaver.ui.controls.resultset.IResultSetController;
 import org.jkiss.dbeaver.ui.controls.resultset.ResultSetCopySettings;
 import org.jkiss.dbeaver.ui.controls.resultset.ResultSetModel;
 import org.jkiss.dbeaver.ui.controls.resultset.ResultSetRow;
+import org.jkiss.dbeaver.ui.controls.resultset.ResultSetViewer;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -83,12 +84,18 @@ final class DBeaverResultSetAdapter {
         snapshot.put("rowCount", rowCount);
         snapshot.put("exportedRowCount", exportedRowCount);
         snapshot.put("truncated", exportedRowCount < rowCount);
+        snapshot.put("hasMoreData", hasMoreData());
         snapshot.put("maxRows", maxRows);
         snapshot.put("maxCells", maxCells);
         snapshot.put("effectiveMaxRows", effectiveMaxRows);
         snapshot.put("defaultRenderer", EChartsPreferences.getDefaultRenderer());
         snapshot.put("source", sourceDescriptor());
         return JsonWriter.write(snapshot);
+    }
+
+    /** DBeaver reads results in segments; charts must say when rows remain unread on the server. */
+    private boolean hasMoreData() {
+        return controller instanceof ResultSetViewer viewer && viewer.isHasMoreData();
     }
 
     private Map<String, Object> sourceDescriptor() {

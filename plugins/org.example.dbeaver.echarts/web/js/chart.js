@@ -2,6 +2,7 @@
   'use strict';
 
   const CHART_TYPES = new Set(window.DBeaverEChartsAnalytics.CHART_TYPES.map(type => type.id));
+  const MAX_DASHBOARD_WIDGETS = 24;
   const DEFAULT_THEME = {
     background: '#ffffff',
     foreground: '#333333',
@@ -20,6 +21,11 @@
     map: null,
     viewport: {},
     grouping: null,
+    ranking: null,
+    // The first result of an unconfigured chart may receive a suggested grouping once.
+    groupingReviewed: false,
+    groupingNotice: false,
+    showSummary: true,
     xIndex: -1,
     yIndex: -1,
     yIndices: [],
@@ -50,6 +56,8 @@
   let lastDashboardRefresh = 0;
   let pendingReview = [];
   let dashboardHistory;
+  // Completion time of each query result, kept with the snapshot object itself.
+  const snapshotLoadedAt = new WeakMap();
   const previewCache = new Map();
   let previewBytes = 0;
   function rememberPreview(widget, snapshot) {
@@ -115,7 +123,10 @@
       seriesOptions: $('seriesOptions'),
       markLine: $('markLine'),
       markArea: $('markArea'),
-      visualMap: $('visualMap')
+      visualMap: $('visualMap'),
+      showSummary: $('showSummary'),
+      resultNotices: $('resultNotices'),
+      resultSummary: $('resultSummary')
     });
 
     state.dashboard = window.DBeaverEChartsDashboard.createDashboard();
@@ -131,7 +142,9 @@
     els.viewMode.addEventListener('change', () => updateConfiguration(() => {
       state.viewMode = els.viewMode.value;
     }));
-    els.addWidget.addEventListener('click', addDashboardWidget);
+    els.addWidget.addEventListener('click', () => addDashboardWidget());
+    $('addToDashboard').addEventListener('click', () => addDashboardWidget());
+    els.showSummary.addEventListener('change', () => updateConfiguration(() => { state.showSummary = els.showSummary.checked; }));
     els.clearFilters.addEventListener('click', () => {
       state.dashboard.filters = {};
       state.dashboard.variables = {};
@@ -208,6 +221,8 @@
       state.viewport = {};
       state.xIndex = Number(els.xField.value);
       state.preferredXName = selectedColumnName(state.xIndex);
+      // A column cannot be both the category and the series split.
+      if (state.grouping?.seriesColumn === state.preferredXName) state.grouping = { ...state.grouping, seriesColumn: '' };
     }));
     els.yField.addEventListener('change', () => updateConfiguration(() => {
       const index = Number(els.yField.value);
@@ -272,6 +287,11 @@
       state.snapshot = snapshot;
       configureFields(previousX, previousYNames);
       normalizeSelectionForChart();
+      // A re-executed query may no longer return the column that split the series.
+      if (state.grouping?.seriesColumn && findColumn(snapshot.columns || [], state.grouping.seriesColumn) < 0) {
+        state.grouping = { ...state.grouping, seriesColumn: '' };
+      }
+      suggestGroupingOnce();
       render();
       updateStatus();
       schedulePersistConfiguration();
@@ -313,6 +333,11 @@
     state.map = configuration.map ? window.DBeaverGeoData.normalize(configuration.map) : null;
     state.viewport = window.DBeaverEChartsAnalytics.normalizeViewport(configuration.viewport);
     state.grouping = window.DBeaverEChartsAnalytics.normalizeGrouping(configuration.grouping);
+    state.ranking = configuration.ranking ? window.DBeaverEChartsAnalytics.normalizeRanking(configuration.ranking) : null;
+    state.showSummary = configuration.summary !== false;
+    els.showSummary.checked = state.showSummary;
+    state.groupingReviewed = true;
+    state.groupingNotice = false;
     state.configurationLoaded = true;
     state.preferredXName = typeof configuration.xColumn === 'string' ? configuration.xColumn : null;
     state.preferredYNames = Array.isArray(configuration.yColumns)
@@ -363,6 +388,11 @@
     state.chartType = 'line';
     state.map = null;
     state.grouping = null;
+    state.ranking = null;
+    state.groupingReviewed = false;
+    state.groupingNotice = false;
+    state.showSummary = true;
+    if (els.showSummary) els.showSummary.checked = true;
     state.renderer = 'canvas';
     state.preferredXName = null;
     state.preferredYNames = [];
@@ -540,8 +570,15 @@
     $('groupingPicker').hidden = !window.DBeaverEChartsAnalytics.canGroup(state.chartType);
     const groupedConfig = currentChartConfiguration();
     window.DBeaverGroupFields.render($('groupingFields'), groupedConfig, state.snapshot?.columns || [], () => {
-      state.grouping = groupedConfig.grouping; state.viewport = {}; render(); schedulePersistConfiguration();
+      state.grouping = groupedConfig.grouping;
+      state.ranking = groupedConfig.ranking || null;
+      state.groupingNotice = false;
+      state.viewport = {};
+      render();
+      schedulePersistConfiguration();
     });
+    // The controls adapt grouping to the chart type (for example, combined labels for a pie).
+    if (groupedConfig.grouping) state.grouping = groupedConfig.grouping;
     for (const control of [els.xField.closest('label'), els.yField.closest('label'), $('seriesPicker'), els.markLine.closest('details')]) control.hidden = mapMode;
     if (mapMode) {
       const config = { ...currentChartConfiguration(), map: state.map };
@@ -558,7 +595,101 @@
       return;
     }
     window.DBeaverEChartsDashboard.dispose();
+    updateStatus();
+    renderNotices();
+    renderSummary();
     renderChart();
+  }
+
+  function suggestGroupingOnce() {
+    if (state.groupingReviewed) return;
+    state.groupingReviewed = true;
+    if (state.configurationLoaded || state.grouping || !state.snapshot?.rows?.length) return;
+    const suggestion = window.DBeaverEChartsAnalytics.suggestGrouping({
+      rows: state.snapshot.rows, columns: state.snapshot.columns, xIndex: state.xIndex, chartType: state.chartType
+    });
+    if (!suggestion) return;
+    state.grouping = suggestion;
+    state.groupingNotice = true;
+  }
+
+  function resultNotices() {
+    const notices = [];
+    const snapshot = state.snapshot;
+    if (snapshot?.hasMoreData) {
+      notices.push({
+        tone: 'warning',
+        text: `Showing the first ${snapshot.rows.length.toLocaleString()} rows fetched by DBeaver. Charts and key figures exclude rows that have not been fetched yet.`,
+        actions: typeof window.dbeaverFetchAllRows === 'function' ? [{ label: 'Fetch all rows', run: fetchAllRows }] : []
+      });
+    } else if (snapshot?.truncated) {
+      notices.push({
+        tone: 'warning',
+        text: `Charting ${snapshot.exportedRowCount.toLocaleString()} of ${snapshot.rowCount.toLocaleString()} rows (BeaverCanvas limit). Raise Maximum rows in Preferences or aggregate with GROUP BY.`,
+        actions: []
+      });
+    }
+    // Describes the grouping as it is now, so later column changes cannot make it stale.
+    if (state.groupingNotice && state.grouping?.aggregate === 'sum') {
+      const category = selectedColumnName(state.xIndex), split = state.grouping.seriesColumn;
+      notices.push({
+        tone: 'info',
+        text: split
+          ? `${category} repeats, so values are summed and split by ${split}. Adjust this in Group & sort.`
+          : `${category} repeats, so values are summed per ${category}. Adjust this in Group & sort.`,
+        actions: [
+          { label: 'Show raw rows', run: showRawRows },
+          { label: 'Dismiss', run: () => { state.groupingNotice = false; renderNotices(); } }
+        ]
+      });
+    }
+    return notices;
+  }
+
+  function renderNotices() {
+    const notices = resultNotices();
+    els.resultNotices.replaceChildren();
+    els.resultNotices.hidden = !notices.length;
+    for (const notice of notices) {
+      const item = document.createElement('div');
+      item.className = `result-notice result-notice-${notice.tone}`;
+      const text = document.createElement('span');
+      text.textContent = notice.text;
+      item.append(text);
+      for (const action of notice.actions) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = action.label;
+        button.addEventListener('click', action.run);
+        item.append(button);
+      }
+      els.resultNotices.append(item);
+    }
+  }
+
+  function renderSummary() {
+    const snapshot = state.snapshot;
+    const summary = state.showSummary && snapshot?.rows?.length && state.chartType !== 'map'
+      ? window.DBeaverResultSummary.compute({
+        rows: snapshot.rows, columns: snapshot.columns, xIndex: state.xIndex, yIndex: state.yIndex,
+        truncated: snapshot.truncated === true || snapshot.hasMoreData === true,
+        totalRows: snapshot.hasMoreData ? `${snapshot.rowCount.toLocaleString()}+` : snapshot.rowCount
+      })
+      : null;
+    window.DBeaverResultSummary.render(els.resultSummary, summary);
+  }
+
+  function showRawRows() {
+    updateConfiguration(() => {
+      state.grouping = window.DBeaverEChartsAnalytics.normalizeGrouping({ aggregate: 'none' });
+      state.groupingNotice = false;
+      state.viewport = {};
+    });
+  }
+
+  function fetchAllRows() {
+    if (window.dbeaverFetchAllRows?.() === true) setLoading();
+    else els.status.textContent = 'DBeaver could not fetch the remaining rows. Use Fetch all rows in the results panel.';
   }
 
   function renderChart() {
@@ -587,6 +718,7 @@
         chartType: state.chartType,
         map: state.map,
         grouping: state.grouping,
+        ranking: state.ranking,
         viewport: state.viewport,
         marks: state.marks,
         theme: state.theme
@@ -630,18 +762,25 @@
         renderDashboard();
       },
       onCancel: widget => { stopWidgetQuery(widget); renderDashboard(); },
-      onEdit: widget => editDashboardWidget(widget)
+      onEdit: widget => editDashboardWidget(widget),
+      onDuplicate: duplicateDashboardWidget,
+      loadedAt: snapshot => snapshotLoadedAt.get(snapshot),
+      emptyState: dashboardEmptyState()
     });
     requestMissingWidgetSnapshots();
     updateDashboardStatus();
   }
 
-  function addDashboardWidget() {
-    if (state.dashboard.widgets.length >= 24) {
-      els.status.textContent = 'A dashboard supports up to 24 widgets.';
-      return;
-    }
-    const snapshot = state.standalone ? null : state.snapshot;
+  function dashboardIsFull() {
+    if (state.dashboard.widgets.length < MAX_DASHBOARD_WIDGETS) return false;
+    els.status.textContent = `A dashboard supports up to ${MAX_DASHBOARD_WIDGETS} widgets.`;
+    return true;
+  }
+
+  /** Seeds the editor with the current result unless the user starts from a blank query. */
+  function addDashboardWidget({ fromResult = true } = {}) {
+    if (dashboardIsFull()) return;
+    const snapshot = fromResult && !state.standalone ? state.snapshot : null;
     const widget = window.DBeaverEChartsDashboard.createWidget(snapshot ? currentChartConfiguration() : {
       chartType: 'line', xColumn: null, yColumns: [], yAxes: {}, marks: {}
     }, snapshot);
@@ -670,7 +809,7 @@
       save: (draft, snapshot, previewApproved) => {
         const index = state.dashboard.widgets.findIndex(item => item.id === widget.id);
         if (!isNew && index < 0) throw new Error('This widget was removed while editing.');
-        if (isNew && state.dashboard.widgets.length >= 24) throw new Error('A dashboard supports up to 24 widgets.');
+        if (isNew && state.dashboard.widgets.length >= MAX_DASHBOARD_WIDGETS) throw new Error(`A dashboard supports up to ${MAX_DASHBOARD_WIDGETS} widgets.`);
         const normalized = window.DBeaverEChartsDashboard.normalizeDashboard({ schemaVersion: 1, widgets: [draft] }).widgets[0];
         if (isNew) state.dashboard.widgets.push(normalized);
         else state.dashboard.widgets[index] = normalized;
@@ -681,6 +820,7 @@
             state.widgetRequests.delete(normalized.id);
           }
           state.widgetSnapshots.set(normalized.id, snapshot);
+          if (!snapshotLoadedAt.has(snapshot)) snapshotLoadedAt.set(snapshot, Date.now());
           rememberPreview(normalized, snapshot);
           state.widgetErrors.delete(normalized.id);
         }
@@ -698,6 +838,31 @@
     });
   }
 
+  function dashboardEmptyState() {
+    const resultAvailable = Boolean(state.snapshot?.rows?.length) && !state.standalone;
+    const actions = [];
+    if (resultAvailable) actions.push({ label: 'Chart the current result', primary: true, run: () => addDashboardWidget() });
+    actions.push({ label: 'New query widget', primary: !resultAvailable, run: () => addDashboardWidget({ fromResult: false }) });
+    if (typeof window.dbeaverOpenDashboard === 'function') actions.push({ label: 'Open dashboard…', run: () => window.dbeaverOpenDashboard() });
+    return {
+      title: 'Build your dashboard',
+      text: 'Each widget keeps its own SQL, connection and refresh policy. Queries run only after you review them.',
+      actions
+    };
+  }
+
+  /** Copies a widget next to the original with its loaded data; its query needs its own review before it runs. */
+  function duplicateDashboardWidget(widget) {
+    if (dashboardIsFull()) return;
+    const index = state.dashboard.widgets.findIndex(item => item.id === widget.id);
+    if (index < 0) return;
+    const copy = window.DBeaverEChartsDashboard.duplicateWidget(widget);
+    state.dashboard.widgets.splice(index + 1, 0, copy);
+    const snapshot = state.widgetSnapshots.get(widget.id);
+    if (snapshot) state.widgetSnapshots.set(copy.id, snapshot);
+    dashboardChanged();
+  }
+
   function dashboardChanged(options = {}) {
     dashboardHistory.record(state.dashboard); historyControls();
     if (!options.viewport) render();
@@ -708,6 +873,7 @@
     return {
       chartType: state.chartType,
       ...(state.grouping ? { grouping: state.grouping } : {}),
+      ...(window.DBeaverEChartsAnalytics.isRankingActive(state.ranking) ? { ranking: state.ranking } : {}),
       ...(state.map ? { map: state.map } : {}),
       viewport: state.viewport,
       xColumn: selectedColumnName(state.xIndex) || state.preferredXName,
@@ -865,6 +1031,7 @@
       state.widgetRequests.delete(widgetId);
       state.widgetErrors.delete(widgetId);
       state.widgetSnapshots.set(widgetId, snapshot);
+      snapshotLoadedAt.set(snapshot, Date.now());
       rememberPreview(state.dashboard.widgets.find(widget => widget.id === widgetId), snapshot);
       if (state.viewMode === 'dashboard') renderDashboard();
     } catch (error) {
@@ -1012,6 +1179,7 @@
     window.dbeaverSaveConfiguration(JSON.stringify({
       schemaVersion: 1,
       ...currentChartConfiguration(),
+      summary: state.showSummary,
       viewMode: state.viewMode,
       dashboard: window.DBeaverEChartsDashboard.withoutSessions(state.dashboard)
     }));
@@ -1023,17 +1191,20 @@
     if (!snapshot) return;
     els.status.textContent = snapshot.truncated
       ? `${snapshot.exportedRowCount.toLocaleString()} of ${snapshot.rowCount.toLocaleString()} rows (effective limit ${snapshot.effectiveMaxRows.toLocaleString()})`
-      : `${snapshot.rowCount.toLocaleString()} rows`;
+      : snapshot.hasMoreData
+        ? `${snapshot.rowCount.toLocaleString()} rows fetched · more available`
+        : `${snapshot.rowCount.toLocaleString()} rows`;
   }
 
   function updateDashboardStatus() {
     const waiting = state.dashboard.widgets.filter(widget => widget.source.kind === 'savedQuery' && widget.source.sql && !isApproved(widget)).length;
     const running = state.widgetRequests.size;
     els.reviewDashboardSql.classList.toggle('needs-review', waiting > 0);
-    els.reviewDashboardSql.title = waiting ? `${waiting} widget queries need review before they can run` : 'Review the SQL and connections for this dashboard';
+    els.reviewDashboardSql.title = waiting ? `${waiting} widget ${waiting === 1 ? 'query needs' : 'queries need'} review before running` : 'Review the SQL and connections for this dashboard';
     els.status.dataset.state = running ? 'running' : waiting ? 'review' : state.pausedWidgets.size ? 'paused' : 'ready';
     els.stopDashboard.disabled = !running && !state.dashboard.widgets.some(widget => widget.refreshPolicy.mode === 'interval' && isApproved(widget) && !state.pausedWidgets.has(widget.id));
-    els.status.textContent = running ? `${running} queries running` : waiting ? `${waiting} queries awaiting SQL review` : state.pausedWidgets.size ? 'Queries paused' : 'Dashboard ready';
+    const queries = count => `${count} ${count === 1 ? 'query' : 'queries'}`;
+    els.status.textContent = running ? `${queries(running)} running` : waiting ? `${queries(waiting)} awaiting SQL review` : state.pausedWidgets.size ? 'Queries paused' : 'Dashboard ready';
   }
 
   function setMessage(message) {

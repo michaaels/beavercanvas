@@ -55,7 +55,7 @@
     if (config.chartType !== 'map' && (xIndex < 0 || !yIndices.length)) throw new Error('Choose a category and numeric series in Chart properties.');
     const option = window.DBeaverEChartsAnalytics.buildOption({ rows: snapshot.rows, columns, rowCount: snapshot.rows.length, xIndex, yIndices,
       yAxes: Object.fromEntries(yIndices.map(index => [index, config.yAxes[columns[index].name] || 'left'])),
-        chartType: config.chartType, map: config.map, grouping: config.grouping, marks: config.marks, viewport: config.viewport,
+        chartType: config.chartType, map: config.map, grouping: config.grouping, ranking: config.ranking, marks: config.marks, viewport: config.viewport,
         theme: { ...THEME, background: widget.style.background === 'transparent' ? '#ffffff' : widget.style.background }, dashboard: true });
     option.animation = false;
     if (config.colors?.length) option.color = config.colors;

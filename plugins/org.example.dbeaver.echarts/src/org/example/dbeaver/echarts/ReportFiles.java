@@ -126,7 +126,24 @@ final class ReportFiles {
             normalized.addProperty("seriesColumn", JsonFields.string(grouping, "seriesColumn").substring(0, Math.min(200, JsonFields.string(grouping, "seriesColumn").length())));
             normalized.addProperty("mode", "category".equals(mode) ? "category" : "series"); chart.add("grouping", normalized);
         }
+        if (input.has("ranking")) chart.add("ranking", normalizeRanking(object(input, "ranking")));
         return chart;
+    }
+
+    /** Mirrors analytics.js normalizeRanking: category order, optional top N and an Others bucket. */
+    private static JsonObject normalizeRanking(JsonObject input) {
+        JsonObject ranking = new JsonObject();
+        String sort = JsonFields.string(input, "sort");
+        ranking.addProperty("sort", Set.of("none", "desc", "asc", "label").contains(sort) ? sort : "none");
+        JsonElement limit = input.get("limit");
+        long requested = limit != null && limit.isJsonPrimitive() && limit.getAsJsonPrimitive().isNumber()
+            ? Math.round(limit.getAsDouble()) : 0;
+        ranking.addProperty("limit", requested > 0 ? Math.min(100, requested) : 0);
+        JsonElement others = input.get("others");
+        boolean foldOthers = others == null || !others.isJsonPrimitive()
+            || !others.getAsJsonPrimitive().isBoolean() || others.getAsBoolean();
+        ranking.addProperty("others", foldOthers);
+        return ranking;
     }
 
     private static JsonObject normalizeViewport(JsonObject input) {

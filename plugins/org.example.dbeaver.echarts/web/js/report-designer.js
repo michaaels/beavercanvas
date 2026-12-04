@@ -143,17 +143,63 @@
     scroll.scrollTop += after.top + y * zoom - anchor.clientY;
     inlineEdit.clear(); window.DBeaverReportCommandMenu.close();
   }
+  /*
+   * "/" command catalog: grouped for browsing, with English and Spanish search words.
+   * Chart presets only appear while searching ("/pie", "/barras") so the list stays short.
+   */
+  const COMMANDS = [
+    ['heading', 'Text', 'Large title for the report or a section', 'title titulo encabezado h1 h2'],
+    ['text', 'Text', 'Paragraph you write directly on the sheet', 'paragraph parrafo texto note nota narrative'],
+    ['date', 'Text', 'Date and time the report was generated', 'fecha hoy now timestamp generado'],
+    ['kpi', 'Data', 'One figure from a query: total, average, count…', 'metric indicador indicator number numero cifra total sum'],
+    ['chart', 'Data', 'Chart from a query; pick the type in its properties', 'grafico graph plot visual'],
+    ['table', 'Data', 'Query rows with totals, grouping and paging', 'tabla grid rows filas datos data list lista'],
+    ['image', 'Layout', 'Logo or picture from a file', 'imagen picture photo foto logotipo'],
+    ['line', 'Layout', 'Horizontal line between blocks', 'linea divider divisor hr rule'],
+    ['rectangle', 'Layout', 'Box to frame or color an area', 'caja box shape forma fondo background'],
+    ['section', 'Layout', 'Container that groups and moves components together', 'seccion group grupo container contenedor'],
+    ['header', 'Layout', 'Repeats at the top of every page', 'encabezado cabecera page top pagina'],
+    ['footer', 'Layout', 'Repeats at the bottom of every page', 'pie pagina page bottom'],
+  ];
+  const CHART_WORDS = { line: 'linea lineas tendencia trend', area: 'area', stackedArea: 'area apilada stacked', bar: 'barras barra columnas columns',
+    horizontalBar: 'barras horizontales', stackedBar: 'barras apiladas stacked', pie: 'pastel torta circular donut dona anillo ring',
+    treemap: 'mapa arbol', funnel: 'embudo', scatter: 'dispersion puntos', heatmap: 'calor mapa de calor', boxplot: 'caja bigotes box',
+    radar: 'arana spider', gauge: 'medidor velocimetro indicador', map: 'mapa geografico geo' };
+  function commandEntries() {
+    const entries = COMMANDS.map(([type, group, description, keywords]) => ({
+      id: type, group, description, keywords: `${type} ${keywords}`, label: W.registry.get(type).label, icon: W.registry.get(type).icon }));
+    for (const chart of window.DBeaverEChartsAnalytics.CHART_TYPES) {
+      entries.push({ id: `chart:${chart.id}`, group: 'Data', searchOnly: true, icon: W.registry.get('chart').icon,
+        label: `${chart.label} chart`, description: chart.hint, keywords: `chart grafico ${chart.id} ${CHART_WORDS[chart.id] || ''}` });
+    }
+    return entries;
+  }
+  /**
+   * Inserts the chosen component at the sheet caret, in place of an empty text, or right after the
+   * text being written ("/" on an empty line), then puts the focus where the user keeps working.
+   */
   function showComponentCommands(position, anchor) {
-    window.DBeaverReportCommandMenu.open({ title: 'Insert a component', anchor,
-      entries: [...W.registry].map(([id, definition]) => ({ id, label: `${definition.icon}  ${definition.label}`, keywords: id })),
-      choose: type => {
-        const widget = M.widget(type); widget.parentId = position.parentId;
-        Object.assign(widget.layout, { x: position.layout.x, y: position.layout.y });
-        if (type === 'text') { widget.config.text = ''; widget.config.textIndent = position.config?.textIndent || 0; }
+    window.DBeaverReportCommandMenu.open({ title: 'Insert a component', anchor, prefix: '/', placeholder: 'Search components, e.g. table, pie, kpi',
+      entries: commandEntries(), onCancel: position.restore,
+      choose: command => {
+        const [type, chartType] = command.split(':');
+        const widget = M.widget(type), after = position.afterId && current().widgets.find(item => item.id === position.afterId);
+        widget.parentId = after ? after.parentId : position.parentId;
+        Object.assign(widget.layout, after ? { x: after.layout.x, y: after.layout.y + after.layout.height } : { x: position.layout.x, y: position.layout.y });
+        if (chartType) widget.config.chart.chartType = chartType;
+        if (type === 'text') { widget.config.text = ''; widget.config.textIndent = (after || position).config?.textIndent || 0; }
         selected = new Set([widget.id]);
-        if (change(draft => { if (position.replaceId) draft.widgets = draft.widgets.filter(item => item.id !== position.replaceId); draft.widgets.push(widget); draft.priorityId = widget.id; })) {
+        if (change(draft => {
+          if (position.replaceId) draft.widgets = draft.widgets.filter(item => item.id !== position.replaceId);
+          // The blank line that held the "/" is not part of the paragraph.
+          const source = after && draft.widgets.find(item => item.id === after.id);
+          if (source) source.config.text = source.config.text.replace(/\n+$/, '');
+          draft.widgets.push(widget); draft.priorityId = widget.id;
+        })) {
           if (['text', 'heading'].includes(type)) inlineEdit.focus(widget.id, true);
           else $('reportCanvas').querySelector(`[data-component-id="${widget.id}"]`)?.focus();
+          const name = chartType ? `${window.DBeaverEChartsAnalytics.CHART_TYPES.find(item => item.id === chartType).label} chart` : W.registry.get(type).label;
+          status(`Inserted ${name}. Edit its properties on the right.`);
         }
       } });
   }
@@ -165,7 +211,8 @@
     window.DBeaverReportCommandMenu.open({ title: 'Find a component', action: 'Select',
       anchor: $('reportTitle').getBoundingClientRect(),
       entries: [...current().widgets].sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x)
-        .map(widget => ({ id: widget.id, label: widget.title, keywords: `${widget.type} ${widget.config.text}` })),
+        .map(widget => ({ id: widget.id, label: widget.title, icon: W.registry.get(widget.type)?.icon, description: W.registry.get(widget.type)?.label,
+          keywords: `${widget.type} ${widget.config.text}` })),
       choose: focusComponent });
   }
   function navigateSheet(event) {

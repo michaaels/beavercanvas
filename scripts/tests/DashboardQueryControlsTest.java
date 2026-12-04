@@ -5,7 +5,6 @@ import org.jkiss.dbeaver.model.DBPDataSource;
 import org.jkiss.dbeaver.model.DBPDataSourceContainer;
 import org.jkiss.dbeaver.model.exec.*;
 import org.jkiss.dbeaver.model.struct.DBSInstance;
-import org.jkiss.dbeaver.model.app.DBPApplicationWorkbench;
 import org.jkiss.dbeaver.model.app.DBPPlatform;
 import org.jkiss.dbeaver.runtime.DBWorkbench;
 import java.lang.reflect.InvocationHandler;
@@ -45,13 +44,22 @@ public final class DashboardQueryControlsTest {
             if (method.getName().equals("getApplication")) return null; // No optional QM configuration adapter in this test JVM.
             throw new AssertionError("Unexpected platform access: " + method.getName());
         });
-        DBPApplicationWorkbench workbench = proxy(DBPApplicationWorkbench.class, (object, method, args) -> {
-            if (method.getName().equals("getPlatform")) return platform;
-            throw new AssertionError("Unexpected workbench access: " + method.getName());
-        });
-        var field = DBWorkbench.class.getDeclaredField("applicationWorkbench");
+        // DBeaver 26.2.2 reaches the platform through DBPApplicationWorkbench; 26.2.5 stores it in DBWorkbench.
+        java.lang.reflect.Field field;
+        Object value;
+        try {
+            field = DBWorkbench.class.getDeclaredField("applicationWorkbench");
+            Class<?> workbenchType = Class.forName("org.jkiss.dbeaver.model.app.DBPApplicationWorkbench");
+            value = java.lang.reflect.Proxy.newProxyInstance(workbenchType.getClassLoader(), new Class<?>[] { workbenchType }, (object, method, args) -> {
+                if (method.getName().equals("getPlatform")) return platform;
+                throw new AssertionError("Unexpected workbench access: " + method.getName());
+            });
+        } catch (NoSuchFieldException current) {
+            field = DBWorkbench.class.getDeclaredField("platform");
+            value = platform;
+        }
         field.setAccessible(true);
-        field.set(null, workbench);
+        field.set(null, value);
     }
 
     private static void sqlPolicy() {
