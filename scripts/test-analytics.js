@@ -128,6 +128,12 @@ for (const chartType of ['bar', 'horizontalBar', 'stackedBar', 'stackedArea']) {
   const averaged = analytics.buildOption({ ...base, grouping: { aggregate: 'average' }, ranking: { sort: 'desc', limit: 1 } });
   assert.deepEqual(plain(averaged.series[0].data), [['Cuenca', 40], ['Others (4)', 17]], 'Top N follows the grouping aggregate');
 
+  const line = analytics.buildOption({ ...base, chartType: 'line', ranking: { limit: 2 } });
+  assert.deepEqual(plain(line.series[0].data), [['Quito', 10], ['Quito', 25], ['Cuenca', 40], ['Others (3)', 50]],
+    'Ungrouped lines keep raw rows but draw Others as one summed point');
+  const empty = analytics.rankedContext({ ...base, chartType: 'line', rows: [['A', 9], ['B', null], ['C', 'n/a']], ranking: { limit: 1 } });
+  assert.deepEqual(plain(empty.rows), [['A', 9], ['Others (2)', null]], 'Others without numbers stays empty');
+
   const pie = analytics.buildOption({ ...base, chartType: 'pie', ranking: { limit: 2 } });
   assert.deepEqual(plain(pie.series[0].data.map(item => item.name)), ['Cuenca', 'Quito', 'Others (3)'], 'Pie slices sort by value with Others last');
   const pieByName = analytics.buildOption({ ...base, chartType: 'pie', ranking: { sort: 'label' } });
@@ -195,6 +201,17 @@ for (const chartType of ['bar', 'horizontalBar', 'stackedBar', 'stackedArea']) {
   assert.equal(pie.legend.formatter('2026-03-02'), analytics.formatDate('2026-03-02'));
   assert.equal(pie.tooltip.formatter({ name: '<b>', value: 1, percent: 5 }).includes('<b>'), false, 'Tooltip labels from data are escaped');
   assert.equal(typeof bars.toolbox.feature.dataView.optionToContent, 'function', 'Category charts offer a data table');
+
+  // The table lists every plotted point, including categories that repeat in raw line rows.
+  const element = tag => ({ tag, children: [], style: {}, textContent: '', append(...nodes) { this.children.push(...nodes); } });
+  context.document = { createElement: element };
+  const tableText = option => option.toolbox.feature.dataView.optionToContent(option)
+    .children[0].children.map(line => line.children.map(cell => cell.textContent));
+  const repeated = analytics.buildOption({ rows: [['A', 10], ['A', 20], ['B', 5]], columns: [{ name: 'site', kind: 'STRING' }, columns[1]],
+    rowCount: 3, xIndex: 0, yIndices: [1], yAxes: {}, chartType: 'line', marks: {}, theme });
+  assert.deepEqual(tableText(repeated), [['Category', 'sales'], ['A', '10'], ['A', '20'], ['B', '5']]);
+  assert.deepEqual(tableText(bars).slice(1), [[analytics.formatDate('2026-03-01'), '4'], [analytics.formatDate('2026-03-02'), '5']]);
+  delete context.document;
   const scatter = analytics.buildOption({ rows: [[1, 2]], columns: [{ name: 'x', kind: 'NUMERIC' }, columns[1]], rowCount: 1, xIndex: 0, yIndices: [1], yAxes: {}, chartType: 'scatter', marks: {}, theme });
   assert.equal(scatter.toolbox.feature.dataView, undefined);
 }

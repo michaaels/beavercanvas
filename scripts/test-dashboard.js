@@ -96,5 +96,17 @@ assert.ok(restoredExample.widgets.every(item => item.source.sql.includes('echart
   assert.deepEqual([placed[1].layout.y, placed[1].layout.x], [4, 6], 'The copy lands beside the original');
   const auto = dashboards.duplicateWidget({ ...ranked, titleMode: 'auto', title: 'sales by city' });
   assert.equal(auto.title, 'sales by city', 'Generated titles stay generated');
+
+  // The synthetic Others bucket is not a value in the data, so it never becomes a drill-down filter.
+  const snapshot = { columns: [{ name: 'city', kind: 'STRING' }, { name: 'sales', kind: 'NUMERIC' }],
+    rows: [['Quito', 10], ['Cuenca', 40], ['Loja', 5]] };
+  const topOne = dashboards.createWidget({ chartType: 'bar', xColumn: 'city', yColumns: ['sales'], ranking: { limit: 1 } },
+    { source: { kind: 'activeResultSet', connection: 'local', sql: 'select city, sales from t' } });
+  const drill = dashboards.buildContext(topOne, dashboards.createDashboard(), snapshot, {});
+  assert.equal(dashboards.isOthersBucket(drill, 'Others (2)'), true);
+  assert.equal(dashboards.isOthersBucket(drill, 'Cuenca'), false);
+  topOne.chart.ranking = undefined;
+  assert.equal(dashboards.isOthersBucket(dashboards.buildContext(topOne, dashboards.createDashboard(), snapshot, {}), 'Others (2)'), false,
+    'Without Top N every category drills down');
 }
 console.log('Dashboard ranking and duplicate tests OK');

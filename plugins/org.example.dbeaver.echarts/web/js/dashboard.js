@@ -546,7 +546,7 @@
         const field = map ? map.label : widget.chart.xColumn;
         const value = map ? event.data?.filterValue : categoryFromEvent(event);
         if (!field || value === undefined) return;
-        if (value === null) return;
+        if (value === null || !map && isOthersBucket(context, value)) return;
         dashboard.filters[field] = value;
         dashboard.variables[field] = value;
         onChange();
@@ -591,6 +591,16 @@
     return rows.filter(row => active.every(filter => String(row[filter.index]) === filter.value));
   }
 
+  /*
+   * "Others (n)" is a label made up by Top N, not a value in the data, so filtering on it
+   * would empty every widget that shares the field. Clicking it does not drill down.
+   */
+  function isOthersBucket(context, value) {
+    const analytics = window.DBeaverEChartsAnalytics;
+    if (!analytics.isRankingActive(analytics.normalizeRanking(context.ranking))) return false;
+    return analytics.rankedContext(context).othersLabel === value;
+  }
+
   function categoryFromEvent(event) {
     if (Array.isArray(event?.value)) return event.value[0] === undefined ? null : String(event.value[0]);
     if (event?.data && typeof event.data === 'object' && event.data.name !== undefined) return String(event.data.name);
@@ -631,6 +641,7 @@
   window.DBeaverEChartsDashboard = Object.freeze({
     withoutSessions,
     duplicateWidget,
+    isOthersBucket,
     SCHEMA_VERSION,
     createDashboard,
     createWidget,

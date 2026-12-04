@@ -221,18 +221,36 @@
     const position = new Map(order.map((key, index) => [key, index]));
     const folded = scores.size - kept.size;
     const othersLabel = ranking.others && folded > 0 ? `Others (${folded})` : null;
-    const ranked = [];
+    const ranked = [], others = [];
     for (const row of rows) {
       const key = displayValue(row[xIndex]);
       if (kept.has(key)) ranked.push({ row, position: position.get(key) });
       else if (othersLabel) {
         const relabeled = row.slice();
         relabeled[xIndex] = othersLabel;
-        ranked.push({ row: relabeled, position: order.length });
+        others.push(relabeled);
       }
     }
     ranked.sort((left, right) => left.position - right.position);
-    return { ...context, rows: ranked.map(item => item.row), rankedOrder: ranking.sort !== 'none', othersLabel };
+    // Ungrouped line and area charts plot every row, so the folded rows become one summed point.
+    const grouping = normalizeGrouping(context.grouping);
+    const ungrouped = grouping.aggregate === 'none' && !grouping.seriesColumn;
+    const tail = ungrouped && others.length > 1 ? [sumRows(others, yIndices)] : others;
+    return { ...context, rows: [...ranked.map(item => item.row), ...tail], rankedOrder: ranking.sort !== 'none', othersLabel };
+  }
+
+  /** One row holding the sum of each measure; measures without any number stay empty. */
+  function sumRows(rows, yIndices) {
+    const combined = rows[0].slice();
+    for (const yIndex of yIndices) {
+      let total = null;
+      for (const row of rows) {
+        const value = toNumber(row[yIndex]);
+        if (Number.isFinite(value)) total = (total ?? 0) + value;
+      }
+      combined[yIndex] = total;
+    }
+    return combined;
   }
 
   /** Pie, funnel and treemap names stay raw for drill-down; labels, legend and tooltip show dates readably. */
@@ -305,16 +323,23 @@
     const series = (option.series || []).filter(item => Array.isArray(item.data));
     const axes = [].concat(option.xAxis || [], option.yAxis || []);
     const categoryAxis = axes.find(axis => axis?.type === 'category' && Array.isArray(axis.data));
+    // A category can repeat within a series (raw line rows): each occurrence gets its own table row,
+    // and the n-th occurrence of a category lines up across series.
     const rows = new Map();
-    series.forEach((item, seriesIndex) => item.data.forEach((datum, position) => {
-      let label, value;
-      if (Array.isArray(datum)) [label, value] = horizontal ? [datum[1], datum[0]] : datum;
-      else if (datum && typeof datum === 'object') { label = datum.name; value = Array.isArray(datum.value) ? datum.value.at(-1) : datum.value; }
-      else { label = categoryAxis?.data?.[position] ?? position + 1; value = datum; }
-      const key = displayValue(label);
-      if (!rows.has(key)) rows.set(key, new Array(series.length).fill(null));
-      rows.get(key)[seriesIndex] = value;
-    }));
+    series.forEach((item, seriesIndex) => {
+      const occurrences = new Map();
+      item.data.forEach((datum, position) => {
+        let label, value;
+        if (Array.isArray(datum)) [label, value] = horizontal ? [datum[1], datum[0]] : datum;
+        else if (datum && typeof datum === 'object') { label = datum.name; value = Array.isArray(datum.value) ? datum.value.at(-1) : datum.value; }
+        else { label = categoryAxis?.data?.[position] ?? position + 1; value = datum; }
+        const category = displayValue(label), occurrence = occurrences.get(category) || 0;
+        occurrences.set(category, occurrence + 1);
+        const key = JSON.stringify([category, occurrence]);
+        if (!rows.has(key)) rows.set(key, { label: category, values: new Array(series.length).fill(null) });
+        rows.get(key).values[seriesIndex] = value;
+      });
+    });
     const cell = (tag, text, numeric = false) => {
       const element = document.createElement(tag);
       element.textContent = text;
@@ -327,7 +352,7 @@
     const categoryName = (horizontal ? option.yAxis?.[0]?.name : option.xAxis?.[0]?.name) || 'Category';
     head.append(cell('th', categoryName), ...series.map(item => cell('th', item.name || 'Value', true)));
     table.append(head);
-    for (const [label, values] of [...rows].slice(0, DATA_TABLE_ROW_LIMIT)) {
+    for (const { label, values } of [...rows.values()].slice(0, DATA_TABLE_ROW_LIMIT)) {
       const line = document.createElement('tr');
       line.append(cell('td', labelOf(label)), ...values.map(value => cell('td', value === null || value === undefined ? '' : formatNumber(value), true)));
       table.append(line);
@@ -337,7 +362,7 @@
     container.append(table);
     if (rows.size > DATA_TABLE_ROW_LIMIT) {
       const note = document.createElement('p');
-      note.textContent = `Showing the first ${DATA_TABLE_ROW_LIMIT.toLocaleString()} of ${rows.size.toLocaleString()} categories.`;
+      note.textContent = `Showing the first ${DATA_TABLE_ROW_LIMIT.toLocaleString()} of ${rows.size.toLocaleString()} rows.`;
       note.style.cssText = `color:${theme.muted};font:12px system-ui,sans-serif`;
       container.append(note);
     }
